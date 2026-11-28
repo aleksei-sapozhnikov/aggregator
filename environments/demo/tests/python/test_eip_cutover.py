@@ -40,7 +40,7 @@ class EipCutoverFlagTests(unittest.TestCase):
             return (
                 result.returncode,
                 env_file.read_text(encoding="utf-8") if env_file.exists() else "",
-                result.stdout,
+                result.stderr,
             )
 
     def test_default_keeps_original_elastic_ip_target(self) -> None:
