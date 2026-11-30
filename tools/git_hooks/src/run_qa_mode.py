@@ -24,7 +24,13 @@ def main() -> int:
     if args.mode == "format":
         return cli.run_format_command()
     secrets = importlib.import_module("code_qa.module_checks.common.secrets")
-    return secrets.run_secrets_command()
+    return secrets.run_secrets_command(
+        scan_root=".",
+        output_file="",
+        gitignored_output_file="",
+        binary=None,
+        raw=False,
+    )
 
 
 if __name__ == "__main__":
