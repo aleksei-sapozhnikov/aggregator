@@ -200,6 +200,21 @@
           ]
         }
       }
+    },
+    {
+      "Sid": "RetireLegacyDemoRole",
+      "Effect": "Allow",
+      "Action": ["iam:DeleteRole"],
+      "Resource": "arn:aws:iam::905418096305:role/AggregatorDemoEC2Role"
+    },
+    {
+      "Sid": "RetireLegacyDemoInstanceProfile",
+      "Effect": "Allow",
+      "Action": [
+        "iam:RemoveRoleFromInstanceProfile",
+        "iam:DeleteInstanceProfile"
+      ],
+      "Resource": "arn:aws:iam::905418096305:instance-profile/AggregatorDemoEC2Role"
     }
   ]
 }
