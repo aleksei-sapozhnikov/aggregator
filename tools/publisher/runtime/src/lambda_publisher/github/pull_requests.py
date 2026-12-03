@@ -219,6 +219,7 @@ def open_pr(
     known_number: int | None = None,
     scheduled_at: datetime | None = None,
     known_head: str | None = None,
+    draft: bool = False,
 ):
     if queue_branches is not None:
         ensure_only_queue_pr(client, queue_branches, row["branch"], exact_identity=True)
@@ -231,10 +232,16 @@ def open_pr(
             "/pulls",
             {
                 "title": row["title"],
-                "body": row["body"],
+                "body": (
+                    "> **Publisher preparation conflict:** This draft may include "
+                    "previously published changes. Do not merge it. Resolve the "
+                    "branch against current main, verify the owned commit count "
+                    "and diff, then mark it ready for review.\n\n" + row["body"]
+                    if draft else row["body"]
+                ),
                 "head": row["branch"],
                 "base": "main",
-                "draft": False,
+                "draft": draft,
             },
         )
     _same_repo(pr, client.repo, row["branch"])
@@ -269,6 +276,8 @@ def _merged_record(pr):
 
 def _squash_merge(client, pr, row, before_merge):
     """Ask GitHub to merge this exact PR head, without local gate checks."""
+    if pr.get("draft"):
+        raise Deferred("PR is a draft; resolve preparation and mark ready for review")
     sha = pr["head"]["sha"]
     if before_merge:
         before_merge(sha)

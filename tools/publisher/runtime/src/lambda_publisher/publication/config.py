@@ -30,3 +30,11 @@ def queue_digest(queue: dict) -> str:
         queue, sort_keys=True, ensure_ascii=False, separators=(",", ":")
     )
     return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def execution_window(config: dict) -> dict:
+    """Extend the active standard Publisher window without rewriting its snapshot."""
+    window = config.get("execution_window", config["start_window"])
+    if window == {"from": "09:00", "through": "22:00", "inclusive": True}:
+        return {**window, "through": "23:59"}
+    return window

@@ -84,6 +84,20 @@ class BranchRebaseTests(unittest.TestCase):
             self.ensure()
         self.save.assert_not_called()
 
+    def test_conflict_is_cached_until_refs_change(self):
+        conflict = branch_rebase.RebaseConflict(self.head, self.main, ["owned.txt"])
+        with patch.object(
+            branch_rebase, "rebase_source_branch", side_effect=conflict
+        ) as rebase:
+            for _ in range(2):
+                with self.assertRaises(branch_rebase.RebaseConflict):
+                    self.ensure()
+            rebase.assert_called_once()
+            self.main = "d" * 40
+            self.client.compare.return_value = {"ahead_by": 1, "behind_by": 0}
+            self.ensure()
+        self.assertNotIn("preparation_conflict", self.record)
+
     def test_bad_commit_count_and_branch_are_rejected(self):
         self.row["expected_source_commits"] = 0
         with self.assertRaisesRegex(ValueError, "expected_source_commits"):
@@ -166,11 +180,13 @@ class LocalGitRebaseTests(unittest.TestCase):
         self.git("commit", "-m", "Conflicting main change")
         base = self.git("rev-parse", "HEAD")
         self.git("push", "origin", "main")
-        with self.assertRaises(Retryable):
+        with self.assertRaises(branch_rebase.RebaseConflict) as caught:
             branch_rebase.rebase_source_branch(
                 "aleksei-sapozhnikov/aggregator", "source",
                 head, base, 1, "test-token", remote_url=str(self.remote),
             )
+        self.assertEqual(["owned.txt"], caught.exception.paths)
+        self.assertIn("Git operation rebase", str(caught.exception))
         self.assertEqual(
             head,
             self.git("ls-remote", str(self.remote), "refs/heads/source").split()[0],

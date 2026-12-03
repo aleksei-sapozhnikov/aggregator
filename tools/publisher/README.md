@@ -9,11 +9,13 @@ publication constraints before changing GitHub state.
 ## Preparation and operations
 
 Planning permits PR open/merge times from **09:00 through 20:30** local
-(`Europe/Belgrade`). The watchdog may execute overdue events until **22:00**
+(`Europe/Belgrade`). The watchdog may start overdue events through **23:59** local time
 on an eligible day, including delayed operations scheduled at 20:30.
-After 22:00 it defers pending events to the next day; after the final
-day's 22:00 cutoff it pauses an incomplete queue and reports a missed
-deadline. Runtime changes require deploying the Lambda package; a Git commit
+At midnight it defers pending events until 09:00 the next eligible day.
+At midnight after the final eligible day it pauses an incomplete queue
+and reports a missed deadline. Existing snapshots with the standard
+09:00–22:00 execution window automatically receive the extended window
+after the runtime update; their scheduled event times remain unchanged. Runtime changes require deploying the Lambda package; a Git commit
 alone does not update the deployed worker.
 
 The preferred input is an ordered JSON `operations` plan. See
@@ -105,8 +107,16 @@ verifies their SHAs and linear owned-commit suffix, and runs
 `git rebase --onto <main-sha> <original-head>~N`. The new head is pushed
 only with `--force-with-lease` after checking both remote refs a second
 time. A conflict, missing commit, changed ref, or failed push leaves the
-branch unchanged on GitHub. Publisher retries the event and alerts after
-repeated failures, without skipping ahead.
+branch unchanged on GitHub. On a verified rebase conflict during opening,
+Publisher creates a draft PR (or reconciles the existing PR), persists its
+identity, and immediately sends an alert with the conflicting file paths.
+The draft may include earlier stacked changes and must not be merged.
+The next merge event remains pending. Publisher does not rerun Git for the
+same conflicting source and main SHAs; it rechecks when either changes.
+After resolving the branch, verify the diff and mark the draft ready for
+review. Merge still requires successful branch preparation and GitHub
+eligibility. Other Git failures retain the retry policy; diagnostics
+identify the Git subcommand and safe failure category, never raw stderr.
 
 The Git executable and its HTTPS helper ship in an Amazon Linux 2023
 Lambda Layer, built with Docker or Podman for Python 3.12 on x86_64. No GitHub
@@ -130,8 +140,9 @@ prevent PR publication. If an invocation is interrupted after GitHub creates
 a PR but before the number is saved, the next run searches GitHub for the
 existing PR rather than creating a duplicate.
 
-A GitHub merge refusal (including a conflict), transport error, or runtime
-failure leaves the event pending for the next watchdog invocation. Later
+A GitHub merge refusal, transport error, or runtime failure leaves the
+event pending for the next watchdog invocation. A confirmed rebase conflict
+instead waits for resolution without repeating Git against unchanged refs. Later
 events do not overtake it. After three failed attempts Publisher sends an
 alert, then continues retrying while the execution window remains open.
 Repeated alerts for the same reason are deduplicated. It pauses only when the

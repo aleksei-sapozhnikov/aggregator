@@ -145,6 +145,56 @@ class PublisherGitHubBehaviorTests(unittest.TestCase):
         self.assertEqual([], progress["completed"])
         repo.post.assert_not_called()
 
+    def test_verified_conflict_creates_draft_then_waits_for_resolution(self):
+        runner, repo, state, progress = sample_runner()
+        runner.rows[2].update({
+            "source_mode": "new", "expected_source_commits": 1,
+        })
+        runner.schedule["events"].append({
+            "id": "publisher-002-merge", "queue_id": 2,
+            "action": "merge_pr", "utc": "2026-11-10T09:00:00Z",
+        })
+        repo.branch.side_effect = lambda name: {
+            "commit": {"sha": "a" * 40 if name == "service-layout" else "b" * 40}
+        }
+        repo.compare.return_value = {"ahead_by": 16, "behind_by": 3}
+        repo.find_prs.return_value = []
+        repo.open_pulls.return_value = []
+        repo.post.return_value = {**pr_data(), "draft": True}
+        repo.pr.return_value = repo.post.return_value
+        conflict = branch_rebase.RebaseConflict(
+            "a" * 40, "b" * 40, ["conflict.py"]
+        )
+        now = datetime(2026, 11, 10, 10, tzinfo=timezone.utc)
+        with (
+            patch.dict(os.environ, {"ACTIVATION_ENABLED": "true"}),
+            patch.object(
+                branch_rebase, "rebase_source_branch", side_effect=conflict,
+            ) as rebase,
+            patch.object(runner, "_alert") as alert,
+            patch.object(pull_requests, "reconcile_associations_best_effort"),
+        ):
+            opened = runner.run(dry_run=False, reconcile=True, now=now)
+            pending = runner.run(dry_run=False, reconcile=True, now=now)
+        self.assertEqual("completed", opened["status"])
+        self.assertEqual("awaiting_resolution", pending["status"])
+        self.assertEqual(["publisher-002-open"], progress["completed"])
+        self.assertEqual(351, progress["prs"]["2"]["number"])
+        self.assertTrue(repo.post.call_args.args[1]["draft"])
+        self.assertIn("Do not merge", repo.post.call_args.args[1]["body"])
+        self.assertIn("conflict.py", pending["reason"])
+        self.assertEqual(2, alert.call_count)
+        rebase.assert_called_once()
+        repo.put.assert_not_called()
+
+    def test_draft_cannot_reach_squash_endpoint(self):
+        repo = MagicMock()
+        with self.assertRaisesRegex(pull_requests.Deferred, "draft"):
+            pull_requests._squash_merge(
+                repo, {**pr_data(), "draft": True}, {}, None
+            )
+        repo.put.assert_not_called()
+
     def test_clean_owned_branch_opens_without_rebase(self):
         runner, repo, state, progress = sample_runner()
         row = runner.rows[2]

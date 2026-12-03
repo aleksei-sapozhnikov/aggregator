@@ -25,6 +25,9 @@ publication = importlib.import_module("lambda_publisher.publication.publication"
 canonical = publication.canonical
 digest = publication.digest
 load_snapshot = publication.load_snapshot
+execution_window = importlib.import_module(
+    "lambda_publisher.publication.config"
+).execution_window
 
 ACCOUNT = "905418096305"
 REGION = "eu-central-1"
@@ -340,7 +343,7 @@ def _validate_blocked_retry(snapshot: dict, progress: dict, *, now: datetime) ->
     config = snapshot["config"]
     tz = ZoneInfo(config["timezone"])
     local_now, local_due = now.astimezone(tz), due.astimezone(tz)
-    window = config.get("execution_window", config["start_window"])
+    window = execution_window(config)
     if (
         local_now.date() != local_due.date()
         or not config["start_date"] <= local_now.date().isoformat() <= config["end_date"]
