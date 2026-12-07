@@ -4,7 +4,7 @@ import sys
 import unittest
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -30,7 +30,7 @@ class StackedPredecessorTests(unittest.TestCase):
         self.main_head = "d" * 40
         self.prepared_successor = "e" * 40
         self.client = BranchClient({
-            "ui-runtime": self.source_predecessor,
+            "ui-runtime": self.merged_pr_head,
             "service-layout": self.source_successor,
             "main": self.main_head,
         })
@@ -41,6 +41,7 @@ class StackedPredecessorTests(unittest.TestCase):
         }
         self.predecessor_record = {
             "head_sha": self.merged_pr_head,
+            "source_head_sha": self.source_predecessor,
             "merge_sha": "f" * 40,
         }
 
@@ -62,7 +63,11 @@ class StackedPredecessorTests(unittest.TestCase):
 
         with (
             patch.object(rebase, "_commit"),
-            patch.object(rebase, "source_commits", return_value=[("source", {})]) as ancestry,
+            patch.object(
+                rebase,
+                "source_commits",
+                side_effect=[RuntimeError("not an ancestor"), [("source", {})]],
+            ) as ancestry,
             patch.object(rebase, "build_rebase", side_effect=build) as prepare,
             patch.object(rebase, "update_branch_with_lease", side_effect=update),
         ):
@@ -75,8 +80,12 @@ class StackedPredecessorTests(unittest.TestCase):
             )
 
         self.assertEqual(self.prepared_successor, result)
-        ancestry.assert_called_once_with(
-            self.client, self.source_predecessor, self.source_successor, 1
+        self.assertEqual(
+            [
+                call(self.client, self.merged_pr_head, self.source_successor, 1),
+                call(self.client, self.source_predecessor, self.source_successor, 1),
+            ],
+            ancestry.call_args_list,
         )
         prepare.assert_called_once()
         self.assertEqual(self.source_predecessor, record["source_base_sha"])
@@ -100,6 +109,20 @@ class StackedPredecessorTests(unittest.TestCase):
                     self.client, self.row, {}, self.predecessor_record, save=lambda: None
                 )
             build.assert_not_called()
+            update.assert_not_called()
+
+    def test_rejects_moved_predecessor_before_checking_successor_ancestry(self):
+        self.client.refs["ui-runtime"] = "9" * 40
+        with (
+            patch.object(rebase, "_commit"),
+            patch.object(rebase, "source_commits") as ancestry,
+            patch.object(rebase, "update_branch_with_lease") as update,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "predecessor branch differs"):
+                rebase.prepare(
+                    self.client, self.row, {}, self.predecessor_record, save=lambda: None
+                )
+            ancestry.assert_not_called()
             update.assert_not_called()
 
 

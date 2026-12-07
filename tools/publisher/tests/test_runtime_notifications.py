@@ -5,6 +5,7 @@ import sys
 import types
 import unittest
 from datetime import datetime, timezone
+from io import StringIO
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -20,7 +21,12 @@ class RuntimeNotificationsTests(unittest.TestCase):
         client = MagicMock()
         client.repo = "aleksei-sapozhnikov/aggregator"
         project_client = MagicMock()
-        row = {"branch": "service-layout", "title": "Service layout", "body": "body"}
+        row = {
+            "branch": "service-layout",
+            "title": "Service layout",
+            "body": "body",
+            "release": "v0.8.0",
+        }
         pr = {
             "number": 351,
             "state": "open",
@@ -33,6 +39,7 @@ class RuntimeNotificationsTests(unittest.TestCase):
         }
 
         with (
+            patch("sys.stdout", new_callable=StringIO) as output,
             patch.object(pull_requests, "find_exact", return_value=pr),
             patch.object(pull_requests, "ensure_only_queue_pr"),
             patch.object(
@@ -57,6 +64,9 @@ class RuntimeNotificationsTests(unittest.TestCase):
 
         self.assertEqual(pr, opened)
         self.assertEqual({}, associations)
+        warnings = output.getvalue()
+        self.assertIn("milestone reconciliation warning: milestone unavailable", warnings)
+        self.assertIn("Project reconciliation warning: project unavailable", warnings)
 
     def test_bootstrap_failure_sends_notification(self):
         sns = MagicMock()
