@@ -241,7 +241,7 @@ class Runner:
         if count >= 3:
             self._alert(
                 progress, event,
-                f"publication has not completed after {count} attempts: {clean}",
+                f"publication retry needed (three or more attempts): {clean}",
                 execution_id,
             )
         print(json.dumps({
@@ -353,7 +353,6 @@ class Runner:
             known_head=record.get("head_sha"),
             known_number=record.get("number"),
             queue_branches=self.queue_branches,
-            attempt_sha=record.get("merge_attempt_sha"),
             before_merge=save_attempt,
         )
         record.update({"number": pr["number"], "url": pr["html_url"], **merged})
