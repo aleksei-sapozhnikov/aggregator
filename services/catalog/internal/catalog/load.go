@@ -8,6 +8,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// requiredFiles defines the complete startup snapshot, including empty collections.
 var requiredFiles = []string{
 	"catalog-items.yaml",
 	"catalog-dependencies.yaml",
@@ -19,6 +20,7 @@ var requiredFiles = []string{
 	"signals-http-poll.yaml",
 }
 
+// requiredSchemaFiles lists published schema assets; their contents are served without validation.
 var requiredSchemaFiles = []string{
 	"catalog-items.schema.yaml",
 	"catalog-dependencies.schema.yaml",
@@ -30,6 +32,8 @@ var requiredSchemaFiles = []string{
 	"signals-http-poll.schema.yaml",
 }
 
+// service owns an immutable startup snapshot shared by concurrent HTTP requests.
+// Its maps and byte slices must not be mutated after initialization.
 type service struct {
 	files      map[string][]byte
 	parsed     map[string]map[string]any
@@ -37,6 +41,8 @@ type service struct {
 	catalogAll map[string]any
 }
 
+// newService requires every data and schema file so the server never exposes a partial snapshot.
+// Only selected catalog fields are validated; schemas are published for consumers.
 func newService(baseDir string, schemaDir string) (*service, error) {
 	files := make(map[string][]byte, len(requiredFiles))
 	for _, name := range requiredFiles {
@@ -76,6 +82,7 @@ func newService(baseDir string, schemaDir string) (*service, error) {
 	}, nil
 }
 
+// readRequiredFile reads a trusted startup path and identifies missing required assets.
 func readRequiredFile(baseDir string, fileName string) ([]byte, error) {
 	path := filepath.Join(baseDir, fileName)
 	content, err := os.ReadFile(path)
@@ -88,6 +95,7 @@ func readRequiredFile(baseDir string, fileName string) ([]byte, error) {
 	return content, nil
 }
 
+// parsedCatalogPayloads prepares JSON views from already validated YAML files.
 func parsedCatalogPayloads(files map[string][]byte) map[string]map[string]any {
 	result := make(map[string]map[string]any, len(files))
 	for name, content := range files {
@@ -99,6 +107,7 @@ func parsedCatalogPayloads(files map[string][]byte) map[string]map[string]any {
 	return result
 }
 
+// resolveActorContacts prefers the canonical key while accepting the legacy actorsContacts spelling.
 func resolveActorContacts(payload map[string]any) any {
 	if payload == nil {
 		return nil

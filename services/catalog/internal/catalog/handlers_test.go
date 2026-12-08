@@ -7,6 +7,7 @@ import (
 	"testing"
 )
 
+// TestCatalogSignalDetailsByID checks the detail contract and guards against snapshot mutation.
 func TestCatalogSignalDetailsByID(t *testing.T) {
 	svc, err := newService("../../catalog/demo", "../../schemas")
 	if err != nil {
@@ -49,6 +50,7 @@ func TestCatalogSignalDetailsByID(t *testing.T) {
 	}
 }
 
+// TestCatalogSignalDetailsMissingAndHead checks invalid IDs and bodyless signal lookups.
 func TestCatalogSignalDetailsMissingAndHead(t *testing.T) {
 	svc, err := newService("../../catalog/demo", "../../schemas")
 	if err != nil {
@@ -72,6 +74,7 @@ func TestCatalogSignalDetailsMissingAndHead(t *testing.T) {
 	}
 }
 
+// TestHealthEndpointRespondsToGetAndHead preserves the readiness contract for probes.
 func TestHealthEndpointRespondsToGetAndHead(t *testing.T) {
 	svc := &service{}
 

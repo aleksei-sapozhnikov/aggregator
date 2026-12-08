@@ -5,6 +5,7 @@ import (
 	"testing"
 )
 
+// TestCatalogItemsAcceptOptionalDescriptions preserves compatibility with legacy items and multiline text.
 func TestCatalogItemsAcceptOptionalDescriptions(t *testing.T) {
 	content := []byte(strings.TrimSpace(`
 items:
@@ -24,6 +25,7 @@ items:
 	}
 }
 
+// TestCatalogItemsRejectBlankOptionalDescriptions prevents empty descriptions from passing as useful text.
 func TestCatalogItemsRejectBlankOptionalDescriptions(t *testing.T) {
 	content := []byte(strings.TrimSpace(`
 items:

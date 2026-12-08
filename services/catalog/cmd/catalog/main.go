@@ -9,6 +9,7 @@ import (
 	"catalog/internal/catalog"
 )
 
+// main loads one catalog snapshot before accepting requests; initialization failures are fatal.
 func main() {
 	port := strings.TrimSpace(os.Getenv("PORT"))
 	if port == "" {
@@ -30,6 +31,7 @@ func main() {
 	}
 }
 
+// defaultIfBlank keeps whitespace-only environment settings equivalent to unset values.
 func defaultIfBlank(value string, fallback string) string {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" {

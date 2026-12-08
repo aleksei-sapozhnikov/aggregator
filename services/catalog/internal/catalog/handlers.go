@@ -6,6 +6,7 @@ import (
 	"strings"
 )
 
+// apiToFile preserves the public collection routes independently of YAML file names.
 var apiToFile = map[string]string{
 	"catalog/items":          "catalog-items.yaml",
 	"catalog/dependencies":   "catalog-dependencies.yaml",
@@ -17,6 +18,8 @@ var apiToFile = map[string]string{
 	"signals/http-poll":      "signals-http-poll.yaml",
 }
 
+// NewHandler loads a catalog snapshot and returns its health, JSON, YAML, and schema routes.
+// Paths are relative to the working directory unless absolute; files are never reloaded.
 func NewHandler(baseDir, schemaDir string) (http.Handler, error) {
 	svc, err := newService(baseDir, schemaDir)
 	if err != nil {
@@ -28,6 +31,7 @@ func NewHandler(baseDir, schemaDir string) (http.Handler, error) {
 	return mux, nil
 }
 
+// healthHandler reports process readiness after startup, without probing catalog dependencies.
 func (s *service) healthHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -41,6 +45,7 @@ func (s *service) healthHandler(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "UP"})
 }
 
+// fileHandler limits reads to known snapshot files and accepts GET and HEAD only.
 func (s *service) fileHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -88,6 +93,7 @@ func (s *service) fileHandler(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(content)
 }
 
+// handleAPI dispatches collection and individual signal requests against the same snapshot.
 func (s *service) handleAPI(w http.ResponseWriter, r *http.Request, endpoint string) {
 	if _, isCollection := apiToFile[endpoint]; !isCollection &&
 		strings.HasPrefix(endpoint, "signals/") {
@@ -111,7 +117,7 @@ func (s *service) handleAPI(w http.ResponseWriter, r *http.Request, endpoint str
 	writeJSON(w, r, http.StatusOK, payload)
 }
 
-// handleSignalByID resolves a signal definition across catalog signal sources.
+// handleSignalByID adds the source type to a copy, preserving the original signal collection.
 func (s *service) handleSignalByID(w http.ResponseWriter, r *http.Request, id string) {
 	if id == "" || strings.Contains(id, "/") {
 		http.NotFound(w, r)
@@ -143,6 +149,7 @@ func (s *service) handleSignalByID(w http.ResponseWriter, r *http.Request, id st
 	http.NotFound(w, r)
 }
 
+// writeJSON preserves JSON response headers for HEAD requests without sending a body.
 func writeJSON(w http.ResponseWriter, r *http.Request, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
