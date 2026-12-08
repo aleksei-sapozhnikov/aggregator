@@ -1,7 +1,9 @@
 package catalog
 
 import (
+	"bytes"
 	"encoding/json"
+	"log"
 	"net/http"
 	"strings"
 )
@@ -37,12 +39,7 @@ func (s *service) healthHandler(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	if r.Method == http.MethodHead {
-		return
-	}
-	_ = json.NewEncoder(w).Encode(map[string]string{"status": "UP"})
+	writeJSON(w, r, http.StatusOK, map[string]string{"status": "UP"})
 }
 
 // fileHandler limits reads to known snapshot files and accepts GET and HEAD only.
@@ -75,7 +72,7 @@ func (s *service) fileHandler(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodHead {
 			return
 		}
-		_, _ = w.Write(schema)
+		writeBody(w, r, schema)
 		return
 	}
 
@@ -90,7 +87,7 @@ func (s *service) fileHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		return
 	}
-	_, _ = w.Write(content)
+	writeBody(w, r, content)
 }
 
 // handleAPI dispatches collection and individual signal requests against the same snapshot.
@@ -149,12 +146,28 @@ func (s *service) handleSignalByID(w http.ResponseWriter, r *http.Request, id st
 	http.NotFound(w, r)
 }
 
-// writeJSON preserves JSON response headers for HEAD requests without sending a body.
+// writeJSON encodes before committing headers so invalid payloads can return 500.
+// HEAD preserves the normal headers without encoding or sending the body.
 func writeJSON(w http.ResponseWriter, r *http.Request, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
 	if r.Method == http.MethodHead {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
 		return
 	}
-	_ = json.NewEncoder(w).Encode(payload)
+	var body bytes.Buffer
+	if err := json.NewEncoder(&body).Encode(payload); err != nil {
+		log.Printf("encode JSON response for %s %s: %v", r.Method, r.URL.Path, err)
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	writeBody(w, r, body.Bytes())
+}
+
+// writeBody logs transport failures after headers are committed; another response cannot repair them.
+func writeBody(w http.ResponseWriter, r *http.Request, body []byte) {
+	if _, err := w.Write(body); err != nil {
+		log.Printf("write response for %s %s: %v", r.Method, r.URL.Path, err)
+	}
 }

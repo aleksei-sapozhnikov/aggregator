@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -65,7 +66,10 @@ func newService(baseDir string, schemaDir string) (*service, error) {
 		schemas[name] = content
 	}
 
-	parsed := parsedCatalogPayloads(files)
+	parsed, err := parsedCatalogPayloads(files)
+	if err != nil {
+		return nil, err
+	}
 	return &service{
 		files:   files,
 		parsed:  parsed,
@@ -90,21 +94,22 @@ func readRequiredFile(baseDir string, fileName string) ([]byte, error) {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, errors.New("missing file: " + path)
 		}
-		return nil, err
+		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 	return content, nil
 }
 
-// parsedCatalogPayloads prepares JSON views from already validated YAML files.
-func parsedCatalogPayloads(files map[string][]byte) map[string]map[string]any {
+// parsedCatalogPayloads prepares JSON views and fails rather than dropping an unreadable collection.
+func parsedCatalogPayloads(files map[string][]byte) (map[string]map[string]any, error) {
 	result := make(map[string]map[string]any, len(files))
 	for name, content := range files {
 		payload := map[string]any{}
-		if err := yaml.Unmarshal(content, &payload); err == nil {
-			result[name] = payload
+		if err := yaml.Unmarshal(content, &payload); err != nil {
+			return nil, fmt.Errorf("%s: invalid yaml: %w", name, err)
 		}
+		result[name] = payload
 	}
-	return result
+	return result, nil
 }
 
 // resolveActorContacts prefers the canonical key while accepting the legacy actorsContacts spelling.
