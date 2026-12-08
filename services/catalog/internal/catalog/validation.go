@@ -79,7 +79,6 @@ func validateCatalogFile(name string, content []byte) error {
 	return nil
 }
 
-// requireArray rejects missing or null collections; an explicit empty array is valid.
 func requireArray(payload map[string]any, field string) ([]any, error) {
 	raw, ok := payload[field]
 	if !ok {
@@ -92,7 +91,6 @@ func requireArray(payload map[string]any, field string) ([]any, error) {
 	return result, nil
 }
 
-// requireText rejects missing, non-string, and whitespace-only values without normalizing stored text.
 func requireText(payload map[string]any, field string) error {
 	raw, ok := payload[field]
 	if !ok {
@@ -108,7 +106,6 @@ func requireText(payload map[string]any, field string) error {
 	return nil
 }
 
-// optionalText permits omitted or null descriptions but requires nonblank text when supplied.
 func optionalText(payload map[string]any, field string) error {
 	raw, ok := payload[field]
 	if !ok || raw == nil {

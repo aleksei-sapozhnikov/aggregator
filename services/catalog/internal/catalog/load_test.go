@@ -8,7 +8,6 @@ import (
 	"testing"
 )
 
-// copyAssets gives startup failure tests private files without altering shipped configuration.
 func copyAssets(t *testing.T, source string, names []string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -24,7 +23,6 @@ func copyAssets(t *testing.T, source string, names []string) string {
 	return dir
 }
 
-// TestNewHandlerRequiresCompleteSnapshot prevents partial catalogs from being served after startup.
 func TestNewHandlerRequiresCompleteSnapshot(t *testing.T) {
 	for _, name := range requiredFiles {
 		t.Run(name, func(t *testing.T) {
@@ -51,7 +49,6 @@ func TestNewHandlerRequiresCompleteSnapshot(t *testing.T) {
 	}
 }
 
-// TestNewServiceRejectsInvalidYAML checks syntax even for collections without field validation.
 func TestNewServiceRejectsInvalidYAML(t *testing.T) {
 	dir := copyAssets(t, "../../catalog/empty", requiredFiles)
 	if err := os.WriteFile(filepath.Join(dir, "catalog-contacts.yaml"), []byte("contacts: ["), 0600); err != nil {
@@ -62,14 +59,12 @@ func TestNewServiceRejectsInvalidYAML(t *testing.T) {
 	}
 }
 
-// TestParsedCatalogPayloadsRejectsInvalidYAML guards against silently disappearing JSON collections.
 func TestParsedCatalogPayloadsRejectsInvalidYAML(t *testing.T) {
 	if _, err := parsedCatalogPayloads(map[string][]byte{"broken.yaml": []byte("[")}); err == nil || !strings.Contains(err.Error(), "broken.yaml") {
 		t.Fatalf("parsedCatalogPayloads() error = %v; want filename context", err)
 	}
 }
 
-// TestResolveActorContacts preserves the legacy alias and canonical-key precedence, including null.
 func TestResolveActorContacts(t *testing.T) {
 	for _, test := range []struct {
 		name    string

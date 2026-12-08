@@ -18,13 +18,10 @@ type failingWriter struct {
 	writes int
 }
 
-// Header retains headers so handlers use the same contract as a real connection.
 func (w *failingWriter) Header() http.Header { return w.header }
 
-// WriteHeader records the committed status for assertions about failed writes.
 func (w *failingWriter) WriteHeader(status int) { w.status = status }
 
-// Write fails every attempt to exercise transport error reporting.
 func (w *failingWriter) Write(body []byte) (int, error) {
 	w.writes++
 	return 0, errors.New("client disconnected")
@@ -40,7 +37,6 @@ func captureLogs(t *testing.T) *bytes.Buffer {
 	return &output
 }
 
-// TestJSONEncodingFailure verifies unsupported YAML-derived values cannot produce a false 200.
 func TestJSONEncodingFailure(t *testing.T) {
 	output := captureLogs(t)
 	rec := httptest.NewRecorder()
@@ -54,7 +50,6 @@ func TestJSONEncodingFailure(t *testing.T) {
 	}
 }
 
-// TestResponseWriteFailures verifies JSON, health, YAML, and schema failures remain observable.
 func TestResponseWriteFailures(t *testing.T) {
 	handler, err := NewHandler("../../catalog/demo", "../../schemas")
 	if err != nil {

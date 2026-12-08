@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// TestCatalogItemsAcceptOptionalDescriptions preserves compatibility with legacy items and multiline text.
 func TestCatalogItemsAcceptOptionalDescriptions(t *testing.T) {
 	content := []byte(strings.TrimSpace(`
 items:
@@ -25,7 +24,6 @@ items:
 	}
 }
 
-// TestValidationContracts preserves selected field checks without expanding validation to other collections.
 func TestValidationContracts(t *testing.T) {
 	for _, test := range []struct {
 		name, content, wantError string
@@ -69,7 +67,6 @@ func TestValidationContracts(t *testing.T) {
 	}
 }
 
-// TestCatalogItemsRejectBlankOptionalDescriptions prevents empty descriptions from passing as useful text.
 func TestCatalogItemsRejectBlankOptionalDescriptions(t *testing.T) {
 	content := []byte(strings.TrimSpace(`
 items:

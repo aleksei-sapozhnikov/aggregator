@@ -8,7 +8,6 @@ import (
 	"strings"
 )
 
-// apiToFile preserves the public collection routes independently of YAML file names.
 var apiToFile = map[string]string{
 	"catalog/items":          "catalog-items.yaml",
 	"catalog/dependencies":   "catalog-dependencies.yaml",
@@ -42,7 +41,6 @@ func (s *service) healthHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, r, http.StatusOK, map[string]string{"status": "UP"})
 }
 
-// fileHandler limits reads to known snapshot files and accepts GET and HEAD only.
 func (s *service) fileHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -90,7 +88,6 @@ func (s *service) fileHandler(w http.ResponseWriter, r *http.Request) {
 	writeBody(w, r, content)
 }
 
-// handleAPI dispatches collection and individual signal requests against the same snapshot.
 func (s *service) handleAPI(w http.ResponseWriter, r *http.Request, endpoint string) {
 	if _, isCollection := apiToFile[endpoint]; !isCollection &&
 		strings.HasPrefix(endpoint, "signals/") {

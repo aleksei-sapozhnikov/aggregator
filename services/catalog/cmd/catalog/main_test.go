@@ -2,7 +2,6 @@ package main
 
 import "testing"
 
-// TestDefaultIfBlank preserves environment defaults and whitespace trimming.
 func TestDefaultIfBlank(t *testing.T) {
 	for _, test := range []struct{ input, want string }{
 		{"", "fallback"},

@@ -9,7 +9,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// requiredFiles defines the complete startup snapshot, including empty collections.
 var requiredFiles = []string{
 	"catalog-items.yaml",
 	"catalog-dependencies.yaml",
@@ -86,7 +85,6 @@ func newService(baseDir string, schemaDir string) (*service, error) {
 	}, nil
 }
 
-// readRequiredFile reads a trusted startup path and identifies missing required assets.
 func readRequiredFile(baseDir string, fileName string) ([]byte, error) {
 	path := filepath.Join(baseDir, fileName)
 	content, err := os.ReadFile(path)
@@ -99,7 +97,6 @@ func readRequiredFile(baseDir string, fileName string) ([]byte, error) {
 	return content, nil
 }
 
-// parsedCatalogPayloads prepares JSON views and fails rather than dropping an unreadable collection.
 func parsedCatalogPayloads(files map[string][]byte) (map[string]map[string]any, error) {
 	result := make(map[string]map[string]any, len(files))
 	for name, content := range files {
