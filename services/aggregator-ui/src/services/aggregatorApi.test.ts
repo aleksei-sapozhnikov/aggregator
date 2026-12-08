@@ -44,7 +44,11 @@ describe("aggregatorApi", () => {
       if (path.endsWith("/item-actors")) {
         return response(null);
       }
-      return response({ actorContacts: [] });
+      return response({
+        actorContacts: [
+          { actorId: "owner", contactId: "support", isPrimary: true },
+        ],
+      });
     });
     vi.stubGlobal("fetch", fetchMock);
 
@@ -62,7 +66,9 @@ describe("aggregatorApi", () => {
     expect(catalog.itemContacts).toEqual([]);
     expect(catalog.actors).toEqual([]);
     expect(catalog.itemActors).toEqual([]);
-    expect(catalog.actorContacts).toEqual([]);
+    expect(catalog.actorContacts).toEqual([
+      { actorId: "owner", contactId: "support", isPrimary: true },
+    ]);
     expect(fetchMock).toHaveBeenCalledTimes(7);
   });
 

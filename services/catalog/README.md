@@ -28,7 +28,9 @@ development (Go 1.23 or newer), from this directory:
 
 ```sh
 go test ./...
-CATALOG_DIR=./catalog/demo go run .
+go vet ./...
+go build -o catalog-service ./cmd/catalog
+CATALOG_DIR=./catalog/demo go run ./cmd/catalog
 ```
 
 Standalone mode listens on port 8080 by default; override with `PORT`.
@@ -48,3 +50,36 @@ schema files. Changes to signal URLs affect both aggregator polling and
 [chaos-maker](../chaos-maker/README.md). The local-demo and public K3s
 environments select `catalog/demo`; the minimal local stack uses
 `catalog/empty`.
+
+## Source layout and development checks
+
+- `cmd/catalog/` reads environment settings and starts the HTTP server.
+- `internal/catalog/load.go` loads the startup snapshot and prepares JSON views.
+- `internal/catalog/validation.go` checks YAML syntax and supported field shapes.
+- `internal/catalog/handlers.go` serves health, JSON collections, signal details,
+  raw YAML, and schemas. Tests live beside the corresponding implementation.
+- `catalog/` and `schemas/` remain runtime configuration assets.
+
+Run commands from this directory so the default relative asset paths resolve.
+`CATALOG_DIR` defaults to `./catalog/empty`, `CATALOG_SCHEMAS_DIR` to
+`./schemas`, and `PORT` to `8080`. Settings are trimmed; blank values use
+the defaults. Files are loaded once at startup; restart to pick up edits.
+Actor-to-contact collections use the `actorContacts` key in YAML and JSON.
+
+Format only the service's Go source and run its direct checks:
+
+```sh
+gofmt -w cmd/catalog internal/catalog
+go vet ./...
+go test ./...
+```
+
+Build the existing container image from the repository root:
+
+```sh
+docker build -t catalog-service services/catalog
+```
+
+Podman can run the same build command in place of Docker. The image keeps
+its existing entry point, port, user, and asset paths, so Compose and Kubernetes
+configuration do not need to change.
