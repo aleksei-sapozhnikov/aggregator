@@ -28,7 +28,7 @@ development (Go 1.23 or newer), from this directory:
 
 ```sh
 go test ./...
-CATALOG_DIR=./catalog/demo go run .
+CATALOG_DIR=./catalog/demo go run ./cmd/catalog
 ```
 
 Standalone mode listens on port 8080 by default; override with `PORT`.
