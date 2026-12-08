@@ -64,8 +64,7 @@ Run commands from this directory so the default relative asset paths resolve.
 `CATALOG_DIR` defaults to `./catalog/empty`, `CATALOG_SCHEMAS_DIR` to
 `./schemas`, and `PORT` to `8080`. Settings are trimmed; blank values use
 the defaults. Files are loaded once at startup; restart to pick up edits.
-The legacy `actorsContacts` YAML key remains accepted; the combined catalog
-response uses `actorContacts`.
+Actor-to-contact collections use the `actorContacts` key in YAML and JSON.
 
 Format only the service's Go source and run its direct checks:
 

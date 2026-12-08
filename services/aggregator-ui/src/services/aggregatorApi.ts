@@ -102,10 +102,7 @@ export const loadCatalog = async (
   const itemContactsPayload = itemContactsData as { itemContacts?: unknown };
   const actorsPayload = actorsData as { actors?: unknown };
   const itemActorsPayload = itemActorsData as { itemActors?: unknown };
-  const actorContactsPayload = actorContactsData as {
-    actorContacts?: unknown;
-    actorsContacts?: unknown;
-  };
+  const actorContactsPayload = actorContactsData as { actorContacts?: unknown };
   return {
     items: normalizeItems(itemsPayload.items),
     dependencies: normalizeDependencies(dependenciesPayload.dependencies),
@@ -113,9 +110,7 @@ export const loadCatalog = async (
     itemContacts: normalizeItemContacts(itemContactsPayload.itemContacts),
     actors: normalizeActors(actorsPayload.actors),
     itemActors: normalizeItemActors(itemActorsPayload.itemActors),
-    actorContacts: normalizeActorContacts(
-      actorContactsPayload.actorContacts || actorContactsPayload.actorsContacts,
-    ),
+    actorContacts: normalizeActorContacts(actorContactsPayload.actorContacts),
   };
 };
 

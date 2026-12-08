@@ -3,7 +3,6 @@ package catalog
 import (
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 )
@@ -62,24 +61,5 @@ func TestNewServiceRejectsInvalidYAML(t *testing.T) {
 func TestParsedCatalogPayloadsRejectsInvalidYAML(t *testing.T) {
 	if _, err := parsedCatalogPayloads(map[string][]byte{"broken.yaml": []byte("[")}); err == nil || !strings.Contains(err.Error(), "broken.yaml") {
 		t.Fatalf("parsedCatalogPayloads() error = %v; want filename context", err)
-	}
-}
-
-func TestResolveActorContacts(t *testing.T) {
-	for _, test := range []struct {
-		name    string
-		payload map[string]any
-		want    any
-	}{
-		{"absent", nil, nil},
-		{"legacy", map[string]any{"actorsContacts": []any{"legacy"}}, []any{"legacy"}},
-		{"canonical", map[string]any{"actorContacts": []any{}, "actorsContacts": []any{"legacy"}}, []any{}},
-		{"null canonical", map[string]any{"actorContacts": nil, "actorsContacts": []any{"legacy"}}, nil},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if got := resolveActorContacts(test.payload); !reflect.DeepEqual(got, test.want) {
-				t.Fatalf("resolveActorContacts() = %v, want %v", got, test.want)
-			}
-		})
 	}
 }

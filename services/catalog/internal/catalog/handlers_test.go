@@ -155,11 +155,7 @@ func TestCombinedCatalog(t *testing.T) {
 		"actors": "catalog-actors.yaml", "itemActors": "catalog-item-actors.yaml",
 		"actorContacts": "catalog-actors-contacts.yaml",
 	} {
-		if key == "actorContacts" {
-			want[key] = resolveActorContacts(svc.parsed[file])
-		} else {
-			want[key] = svc.parsed[file][key]
-		}
+		want[key] = svc.parsed[file][key]
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("combined catalog = %v, want %v", got, want)

@@ -80,7 +80,7 @@ func newService(baseDir string, schemaDir string) (*service, error) {
 			"itemContacts":  parsed["catalog-item-contacts.yaml"]["itemContacts"],
 			"actors":        parsed["catalog-actors.yaml"]["actors"],
 			"itemActors":    parsed["catalog-item-actors.yaml"]["itemActors"],
-			"actorContacts": resolveActorContacts(parsed["catalog-actors-contacts.yaml"]),
+			"actorContacts": parsed["catalog-actors-contacts.yaml"]["actorContacts"],
 		},
 	}, nil
 }
@@ -107,15 +107,4 @@ func parsedCatalogPayloads(files map[string][]byte) (map[string]map[string]any, 
 		result[name] = payload
 	}
 	return result, nil
-}
-
-// resolveActorContacts prefers the canonical key while accepting the legacy actorsContacts spelling.
-func resolveActorContacts(payload map[string]any) any {
-	if payload == nil {
-		return nil
-	}
-	if value, ok := payload["actorContacts"]; ok {
-		return value
-	}
-	return payload["actorsContacts"]
 }
