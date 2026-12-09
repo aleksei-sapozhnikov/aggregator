@@ -14,6 +14,8 @@ sys.path.insert(0, str(ROOT / "runtime" / "src"))
 
 from lambda_publisher import handler
 from lambda_publisher.github import pull_requests
+from lambda_publisher.github.github_client import GitHubError
+from lambda_publisher.publication.snapshot_runner import Runner
 
 
 class RuntimeNotificationsTests(unittest.TestCase):
@@ -62,11 +64,57 @@ class RuntimeNotificationsTests(unittest.TestCase):
                 scheduled_at=datetime(2026, 11, 10, 8, tzinfo=timezone.utc),
             )
 
-        self.assertEqual(pr, opened)
-        self.assertEqual({}, associations)
+            self.assertEqual(pr, opened)
+            self.assertEqual({}, associations)
+            self.assertEqual("", output.getvalue())
+            pull_requests.reconcile_associations_best_effort(
+                client, project_client, {}, row, opened
+            )
+
         warnings = output.getvalue()
         self.assertIn("milestone reconciliation warning: milestone unavailable", warnings)
         self.assertIn("Project reconciliation warning: project unavailable", warnings)
+
+    def test_runner_defers_rejected_merge_using_current_head(self):
+        runner = Runner.__new__(Runner)
+        runner.repo = MagicMock()
+        runner.repo.repo = "aleksei-sapozhnikov/aggregator"
+        runner.repo.identity.return_value = {"login": "publisher"}
+        runner.project = MagicMock()
+        runner.project.identity.return_value = {"login": "publisher"}
+        runner.state = MagicMock()
+        runner.config = {
+            "expected_actor": "publisher",
+            "minimum_actual_open_minutes": 60,
+        }
+        row = {"id": 49, "branch": "publisher-github", "version_boundary": False}
+        runner.rows = {49: row}
+        runner.queue_branches = {row["branch"]}
+        pr = {
+            "number": 395,
+            "state": "open",
+            "created_at": "2026-12-08T08:00:00Z",
+            "head": {
+                "ref": row["branch"],
+                "sha": "b" * 40,
+                "repo": {"full_name": runner.repo.repo},
+            },
+            "base": {"ref": "main", "repo": {"full_name": runner.repo.repo}},
+        }
+        runner.repo.pr.return_value = pr
+        runner.repo.open_pulls.return_value = [pr]
+        runner.repo.put.side_effect = GitHubError(409, "merge conflict")
+        progress = {"prs": {"49": {"number": 395, "head_sha": "a" * 40}}}
+        event = {"action": "merge_pr", "queue_id": 49}
+        now = datetime(2026, 12, 8, 10, tzinfo=timezone.utc)
+
+        with self.assertRaises(pull_requests.MergeNotReady):
+            runner._execute(event, progress, now)
+
+        runner.repo.put.assert_called_once_with(
+            "/pulls/395/merge", {"merge_method": "squash", "sha": "b" * 40}
+        )
+        self.assertEqual("b" * 40, progress["prs"]["49"]["merge_attempt_sha"])
 
     def test_bootstrap_failure_sends_notification(self):
         sns = MagicMock()
