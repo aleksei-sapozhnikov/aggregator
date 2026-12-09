@@ -67,13 +67,16 @@ class RuntimeNotificationsTests(unittest.TestCase):
             self.assertEqual(pr, opened)
             self.assertEqual({}, associations)
             self.assertEqual("", output.getvalue())
-            pull_requests.reconcile_associations_best_effort(
+            optional = pull_requests.reconcile_associations_best_effort(
                 client, project_client, {}, row, opened
             )
 
+        self.assertEqual({}, optional)
         warnings = output.getvalue()
-        self.assertIn("milestone reconciliation warning: milestone unavailable", warnings)
-        self.assertIn("Project reconciliation warning: project unavailable", warnings)
+        self.assertIn("milestone reconciliation warning: RuntimeError", warnings)
+        self.assertIn("Project reconciliation warning: RuntimeError", warnings)
+        self.assertNotIn("milestone unavailable", warnings)
+        self.assertNotIn("project unavailable", warnings)
 
     def test_runner_defers_rejected_merge_using_current_head(self):
         runner = Runner.__new__(Runner)

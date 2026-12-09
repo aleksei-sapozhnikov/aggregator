@@ -284,8 +284,6 @@ class Runner:
     def _execute(self, event, progress, now):
         if self.repo.identity()["login"] != self.config["expected_actor"]:
             raise RuntimeError("repository PAT actor mismatch")
-        if self.project.identity()["login"] != self.config["expected_actor"]:
-            raise RuntimeError("Project PAT actor mismatch")
         row = self.rows[event["queue_id"]]
         record = progress.setdefault("prs", {}).setdefault(str(row["id"]), {})
         if event["action"] == "open_pr":
