@@ -67,7 +67,7 @@ class RuntimeNotificationsTests(unittest.TestCase):
             self.assertEqual(pr, opened)
             self.assertEqual({}, associations)
             self.assertEqual("", output.getvalue())
-            pull_requests.reconcile_associations_best_effort(
+            optional = pull_requests.reconcile_associations_best_effort(
                 client, project_client, {}, row, opened
             )
 
