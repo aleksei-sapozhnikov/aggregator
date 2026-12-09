@@ -71,6 +71,7 @@ class RuntimeNotificationsTests(unittest.TestCase):
                 client, project_client, {}, row, opened
             )
 
+        self.assertEqual({}, optional)
         warnings = output.getvalue()
         self.assertIn("milestone reconciliation warning: milestone unavailable", warnings)
         self.assertIn("Project reconciliation warning: project unavailable", warnings)
