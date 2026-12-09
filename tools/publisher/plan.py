@@ -13,6 +13,18 @@ PROJECT_URL = "https://github.com/users/aleksei-sapozhnikov/projects/1"
 START_NOT_BEFORE = "2026-11-10"
 BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,180}\Z")
 TAG = re.compile(r"v\d+\.\d+\.\d+\Z")
+RELEASE_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,180}\Z")
+
+
+def _valid_release_tag(value) -> bool:
+    return (
+        isinstance(value, str)
+        and bool(RELEASE_TAG.fullmatch(value))
+        and ".." not in value
+        and "//" not in value
+        and not value.endswith(("/", ".", ".lock"))
+    )
+
 
 
 def _file(root: Path, name: str) -> str:
@@ -250,11 +262,10 @@ def compile_operations(path: Path, plan: dict) -> dict:
             "queue_id": index,
             "action": action,
             "branch": branch,
+            "release": tag or "",
             "local": timestamp.isoformat(timespec="seconds"),
             "utc": utc.isoformat(timespec="seconds").replace("+00:00", "Z"),
         }
-        if tag is not None:
-            event["release"] = tag
         events.append(event)
 
     for position, row in enumerate(plan["operations"], 1):
@@ -273,7 +284,7 @@ def compile_operations(path: Path, plan: dict) -> dict:
                 not {"type", "branch", "title", "open", "merge"}.issubset(row)
                 or set(row) - {
                     "id", "type", "branch", "title", "body", "body_file",
-                    "open", "merge", "release", "expected_source_commits",
+                    "open", "merge", "milestone", "expected_source_commits",
                 }
             ):
                 raise ValueError(f"invalid PR operation {index}")
@@ -290,11 +301,11 @@ def compile_operations(path: Path, plan: dict) -> dict:
             body = _content(path.parent, row, "body")
             if not body.startswith("- ") or "\n\n## Result\n- " not in body:
                 raise ValueError(f"PR {index} needs bullets and a ## Result section")
-            release = row.get("release")
-            if release is not None and (
-                not isinstance(release, str) or not TAG.fullmatch(release)
+            milestone = row.get("milestone")
+            if milestone is not None and (
+                not isinstance(milestone, str) or not TAG.fullmatch(milestone)
             ):
-                raise ValueError(f"invalid optional PR milestone: {release}")
+                raise ValueError(f"invalid optional PR milestone: {milestone}")
             count = row.get("expected_source_commits", 1)
             if type(count) is not int or count < 1:
                 raise ValueError("expected_source_commits must be positive")
@@ -305,13 +316,13 @@ def compile_operations(path: Path, plan: dict) -> dict:
                 raise ValueError(f"PR {index} must open at least 15 minutes after previous merge")
             entry = {
                 "id": index, "branch": branch, "title": title.strip(), "body": body,
-                "release": release, "source_mode": "new",
+                "milestone": milestone, "source_mode": "new",
                 "existing_pr_number": None,
             }
             entries.append(entry)
             used_branches.add(branch)
-            add_event(index, "open_pr", opened, branch=branch, tag=release)
-            add_event(index, "merge_pr", merged, branch=branch, tag=release)
+            add_event(index, "open_pr", opened, branch=branch, tag=None)
+            add_event(index, "merge_pr", merged, branch=branch, tag=None)
             last_merge = merged
         elif row.get("type") == "release":
             if (
@@ -323,7 +334,7 @@ def compile_operations(path: Path, plan: dict) -> dict:
             ):
                 raise ValueError(f"invalid release operation {index}")
             tag, title = row["tag"], row["title"]
-            if not isinstance(tag, str) or not TAG.fullmatch(tag) or tag in used_tags:
+            if not _valid_release_tag(tag) or tag in used_tags:
                 raise ValueError(f"invalid or duplicate release tag: {tag}")
             if not isinstance(title, str) or not title.strip():
                 raise ValueError(f"missing release title for {index}")
@@ -333,7 +344,7 @@ def compile_operations(path: Path, plan: dict) -> dict:
             previous = row.get("previous_tag")
             if previous is not None and (
                 not isinstance(previous, str)
-                or not TAG.fullmatch(previous)
+                or not _valid_release_tag(previous)
                 or previous == tag
             ):
                 raise ValueError(f"invalid optional previous_tag for {tag}")

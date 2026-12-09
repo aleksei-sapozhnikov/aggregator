@@ -70,6 +70,9 @@ class RuntimeNotificationsTests(unittest.TestCase):
             optional = pull_requests.reconcile_associations_best_effort(
                 client, project_client, {}, row, opened
             )
+            pull_requests.milestones.ensure_open.assert_called_once_with(
+                client, "v0.8.0", existing_pr=pr
+            )
 
         self.assertEqual({}, optional)
         warnings = output.getvalue()
