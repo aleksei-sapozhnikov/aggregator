@@ -22,11 +22,12 @@ explicit PR and release workflow. The older `pull_requests` / `releases`
 format is still supported for existing plans and deployed snapshots until
 their migration.
 
-Each `{"type":"pr"}` operation has a branch, title, `body` or `body_file`,
+Each `{"type":"pull_request"}` operation has a branch, title, `body` or `body_file`,
 and local `open` and `merge` times. Publisher emits two ordered events,
 resolves the actual PR through GitHub, and never infers a release from the
 branch name. The optional `milestone` on a PR assigns a GitHub milestone;
-without it, milestone association is skipped.
+without it, milestone association is skipped. The older `pr` spelling is
+accepted as an alias for previously prepared plans.
 
 Each `{"type":"release"}` operation has a tag, title, `notes` or
 `notes_file`, and a local `publish` time. It runs independently after all
@@ -39,8 +40,11 @@ default; a release may specify `previous_tag` to request a custom baseline.
 There is no global `previous_published_tag`, version-name inference, or
 requirement that an earlier release belongs to the Publisher queue.
 
-Plan-relative `body_file` and `notes_file` values are resolved when the
-plan is compiled, then embedded in the immutable S3 snapshot.
+Plan-relative `body_file` and `notes_file` values are read from the local
+directory containing `plan.json` when the plan is compiled. Their text is
+embedded in the immutable JSON snapshot uploaded to S3; the Markdown files
+are not uploaded separately. Lambda reads the snapshot and requires no local
+Markdown files.
 
 **Compatibility:** deploying the new Lambda does not convert a running
 legacy queue. The runtime continues to handle its existing snapshot.
