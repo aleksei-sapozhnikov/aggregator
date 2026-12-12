@@ -19,8 +19,7 @@ alone does not update the deployed worker.
 The preferred input is an ordered JSON `operations` plan. See
 [`examples/operations-plan.json`](examples/operations-plan.json) for the
 explicit PR and release workflow. The older `pull_requests` / `releases`
-format is still supported for existing plans and deployed snapshots until
-their migration.
+format remains readable for archived plans and snapshots.
 
 Each `{"type":"pull_request"}` operation has a branch, title, `body` or `body_file`,
 and local `open` and `merge` times. Publisher emits two ordered events,
@@ -46,35 +45,14 @@ embedded in the immutable JSON snapshot uploaded to S3; the Markdown files
 are not uploaded separately. Lambda reads the snapshot and requires no local
 Markdown files.
 
-**Compatibility:** deploying the new Lambda does not convert a running
-legacy queue. Ordinary `apply` rejects a switch between snapshot formats.
-Use the explicit migration command for a paused format-1 queue:
+**Compatibility:** The running queue uses explicit format-2 operations.
+The CLI retains read support for historical format-1 snapshots, but does not
+offer a migration command. Switching an active queue between snapshot formats
+is explicitly prohibited. Completed operations and durable publication
+identities must remain unchanged when updating the plan.
 
-```powershell
-$env:AWS_PROFILE = "aggregator-admin"
-python publisher.py pause
-python publisher.py migrate ../../.local/publisher/publisher_plan/plan.json
-# Inspect the reported completed-event mapping and next pending operation.
-python publisher.py migrate ../../.local/publisher/publisher_plan/plan.json --apply
-python publisher.py calendar --live --output ../../.local/publisher/publisher_plan/calendar-live.html
-# Resume only after checking the live calendar.
-python publisher.py resume
-```
-
-The first `migrate` performs a read-only migration preview. With `--apply`,
-Publisher writes the immutable format-2 snapshot to S3 and atomically switches
-both the DynamoDB revision and translated progress. It maps PRs by branch,
-retains PR numbers and SHAs, translates attempts/errors and restricted
-activation boundaries, and marks already-published legacy releases complete.
-The completed events must remain an unchanged prefix; matching PR bodies,
-release notes, and already-completed event times are mandatory. Conflicting
-or partially published releases cause migration to fail rather than risk
-republication. Already merged branches need not remain on GitHub.
-
-Migration does not deploy Lambda code, change GitHub PRs, or resume the
-queue. Keep the original snapshot and DynamoDB history for recovery.
-All input `body_file` and `notes_file` paths must resolve locally during
-plan compilation.
+All plan-relative `body_file` and `notes_file` paths must resolve locally
+during compilation.
 
 From `tools/publisher`:
 
@@ -93,28 +71,58 @@ python publisher.py calendar --live --output ../../.local/publisher/publisher_pl
 python publisher.py resume # Only after reviewing the staged plan
 ```
 
-`apply` stages an immutable S3 snapshot and leaves publication paused.
-`resume` explicitly enables scheduled processing. The worker runs every
-15 minutes; due times are targets, not hard execution guarantees. Existing
-completed events and started publication metadata cannot be rewritten by a
-new plan. Review the CLI and `plan.py` for the enforced contract.
+`apply` treats `plan.json` as the **complete desired remaining schedule**:
+unstarted operations may be inserted, changed, reordered, or removed.
+It preserves completed or durably started operations from the active AWS
+snapshot even if the supplied JSON omits or changes them. Already-started
+entries in the JSON are ignored with a warning. Unstarted operations with
+scheduled times in the past are **retained**, with a warning; they are not
+marked completed or silently skipped. A partially opened PR or release is
+never silently discarded. If the next pending event is due in less than
+20 minutes or already overdue, `apply` warns; it does not run until
+`resume` is invoked. The watchdog executes overdue events in queue order
+within the configured execution window and date range. A delayed PR merge
+still requires at least 60 minutes since its actual GitHub `created_at`.
+
+The new immutable S3 snapshot and reconciled DynamoDB progress are staged
+together while publication remains paused. `resume` explicitly enables
+processing. The worker runs every 15 minutes; due times are targets, not
+hard execution guarantees. Check `calendar --live` and review warnings before
+resuming publication.
 
 ## Publication behavior and recovery
 
 Publisher opens PRs in queue order and requests squash merges using the latest
-GitHub PR head SHA. GitHub decides merge eligibility. If GitHub rejects the
-merge and the live PR reports `mergeable_state=behind`, Publisher requests
-one GitHub `Update branch` operation using `expected_head_sha`. It polls for
-an updated head for up to 30 seconds and tries squash merge once more. It
-never checks CI or reviews itself: GitHub enforces all merge conditions.
-If updating or merging still fails, the event remains pending for the next
-watchdog attempt. Other merge refusals do not trigger branch updates.
+GitHub PR head SHA. To keep stacked PRs free of commits from already published
+branches, the worker checks the planned source branch **before opening a PR**
+and again before its merge attempt. The plan's `expected_source_commits`
+counts the commits belonging to that PR, not its stacked ancestors.
 
-Publisher never rebases or force-pushes, requires prior head SHAs to remain
-unchanged, or inspects ancestry and net file changes. GitHub `Update branch`
-merges the current base into the PR branch and may add a merge commit there;
-the final merge into `main` still uses squash. Prepare stacked branches
-ahead of time or resolve conflicts manually when GitHub cannot update them.
+If the branch does not contain exactly that many commits ahead of current
+`main`, with nothing behind, **the Lambda runs Git itself**. It fetches
+`main` and the queued branch into an isolated temporary working directory,
+verifies their SHAs and linear owned-commit suffix, and runs
+`git rebase --onto <main-sha> <original-head>~N`. The new head is pushed
+only with `--force-with-lease` after checking both remote refs a second
+time. A conflict, missing commit, changed ref, or failed push leaves the
+branch unchanged on GitHub. Publisher retries the event and alerts after
+repeated failures, without skipping ahead.
+
+The Git executable and its HTTPS helper ship in an Amazon Linux 2023
+Lambda Layer, built with Docker or Podman for Python 3.12 on x86_64. No GitHub
+Actions rebase workflow, extra GitHub token, or new external service is
+required. The existing repository PAT needs permission to force-update
+the unprotected queued source branches. Token values are used via an
+ephemeral askpass helper and are never included in command arguments
+or diagnostic output.
+
+GitHub still enforces CI, reviews, squash merge eligibility, and at
+least **60 actual minutes** from GitHub PR creation to merge. If GitHub
+rejects a merge, Publisher does not merge `main` into a queued source
+branch; it reevaluates the branch on the next invocation. The former
+`Update branch` fallback remains only for legacy queue entries.
+Lambda runtime changes require a separate package build and OpenTofu
+deployment; applying the publication JSON does not update the Lambda.
 
 PR identity is saved in DynamoDB as soon as opening succeeds, before milestone
 or Project association. Optional metadata failures are warnings and never
@@ -223,8 +231,8 @@ python publisher.py resume --retry-blocked
 ```
 
 This requires the queue to be paused, the latest recorded error to match the
-next pending event, and no active execution lease. The normal `resume` still
-rejects events that are overdue or too close. The watchdog performs the retry
+next pending event, and no active execution lease. The normal `resume` warns about events that are overdue or
+due soon rather than rejecting them. The watchdog performs the retry
 on its next run; check `publisher.py calendar --live` and CloudWatch for the
 outcome. If the scheduled day or execution window has passed, prepare a new
 reviewed plan instead of bypassing the queue's safety checks.
@@ -234,8 +242,11 @@ reviewed plan instead of bypassing the queue's safety checks.
 See [`infra/README.md`](infra/README.md) for the independent IAM
 administration and workload roots. Infrastructure is deployed separately
 from publication plans; updating a plan does not require OpenTofu or rebuilding
-Lambda. Build the Lambda artifact with `python publisher.py build` only for
-runtime code deployment.
+Lambda. Build the Lambda ZIP and Git Layer with
+`python publisher.py build --git-layer` before a runtime deployment.
+The builder prefers Docker, then falls back to Podman if Docker is absent.
+A working container engine is needed only when rebuilding the Git Layer, not for local
+`validate`, `apply`, `resume`, or normal publication-plan changes.
 
 The worker enforces the configured activation date before processing the
 publication queue.

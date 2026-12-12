@@ -67,7 +67,7 @@ def _validate_history(
 ) -> None:
     if current["format"] != proposed["format"]:
         raise RuntimeError(
-            "cannot change snapshot format in place; migrate the active queue explicitly"
+            "cannot change snapshot format in place"
         )
     if current["format"] == 2:
         return _validate_operation_history(current, proposed, completed, progress or {})
@@ -105,7 +105,7 @@ def _validate_history(
 def _validate_operation_history(
     current: dict, proposed: dict, completed: list[str], progress: dict
 ) -> None:
-    """Keep already staged operations stable when extending a new-format queue."""
+    """Protect completed and durably started operations while replacing the rest."""
     old_events = current["schedule"]["events"]
     new_events = proposed["schedule"]["events"]
     old_by = {event["id"]: event for event in old_events}
@@ -116,10 +116,9 @@ def _validate_operation_history(
         or [event["id"] for event in new_events[:len(completed)]] != completed
     ):
         raise RuntimeError("completed operations must remain the exact ordered prefix")
-    if [event["id"] for event in new_events[:len(old_events)]] != [
-        event["id"] for event in old_events
-    ]:
-        raise RuntimeError("existing operation order cannot change; append new operations")
+    # The supplied plan is authoritative for operations not yet started.
+    # Completed events retain their IDs and exact definitions; the remaining
+    # suffix may be freely replaced, reordered, or extended.
     for event_id in completed:
         if new_by[event_id] != old_by[event_id]:
             raise RuntimeError(f"cannot reschedule completed event: {event_id}")
@@ -148,6 +147,54 @@ def _validate_operation_history(
             raise RuntimeError(f"cannot change an already started operation: {index}")
 
 
+def _reconcile_future_progress(
+    current: dict, proposed: dict, progress: dict
+) -> dict:
+    """Discard transient retry records for changed or removed future events."""
+    import copy
+
+    old = {event["id"]: event for event in current["schedule"]["events"]}
+    unchanged = {
+        event["id"]
+        for event in proposed["schedule"]["events"]
+        if old.get(event["id"]) == event
+    }
+    result = copy.deepcopy(progress)
+    started_prs = {
+        str(index)
+        for index, row in progress.get("prs", {}).items()
+        if isinstance(row, dict) and any(
+            row.get(field) for field in ("number", "head_sha", "merge_sha")
+        )
+    }
+    result["prs"] = {
+        key: row for key, row in progress.get("prs", {}).items()
+        if str(key) in started_prs
+    }
+    result["releases"] = {
+        tag: row for tag, row in progress.get("releases", {}).items()
+        if isinstance(row, dict) and any(
+            row.get(field) for field in ("sha", "tag_created", "published")
+        )
+    }
+    attempts = result.get("attempts")
+    if isinstance(attempts, dict):
+        result["attempts"] = {
+            event_id: value for event_id, value in attempts.items()
+            if event_id in unchanged
+        }
+    for name in ("errors", "alerts"):
+        records = result.get(name)
+        if isinstance(records, list):
+            result[name] = [
+                record for record in records
+                if not isinstance(record, dict)
+                or not record.get("event_id")
+                or record["event_id"] in unchanged
+            ]
+    return result
+
+
 def _next_due(snapshot: dict, completed: list[str]):
     done = set(completed)
     for event in snapshot["schedule"]["events"]:
@@ -156,10 +203,46 @@ def _next_due(snapshot: dict, completed: list[str]):
     return None
 
 
-def _enough_time(snapshot: dict, completed: list[str]) -> None:
+def _warn_due_soon(snapshot: dict, completed: list[str]) -> None:
     next_due = _next_due(snapshot, completed)
-    if next_due and next_due[0] < datetime.now(timezone.utc) + timedelta(minutes=20):
-        raise RuntimeError(f"next pending event {next_due[1]} is too close or overdue; revise the JSON plan")
+    if not next_due:
+        return
+    due, event_id = next_due
+    now = datetime.now(timezone.utc)
+    if due <= now:
+        print(
+            f"WARNING: next pending event {event_id} is overdue; "
+            "it remains queued and may run after resume within the execution window"
+        )
+    elif due < now + timedelta(minutes=20):
+        print(
+            f"WARNING: next pending event {event_id} is due within 20 minutes; "
+            "it may run soon after resume"
+        )
+
+
+def _validation_summary(snapshot: dict, *, now: datetime | None = None) -> list[str]:
+    """Report local plan results after the full event list."""
+    now = now or datetime.now(timezone.utc)
+    if now.utcoffset() is None:
+        raise ValueError("validation time must include a timezone")
+    events = snapshot["schedule"]["events"]
+    lines = [
+        f"Valid: {len(snapshot['queue']['entries'])} PRs, "
+        f"{len(snapshot['releases']['releases'])} releases, {len(events)} events"
+    ]
+    past = [
+        event for event in events
+        if datetime.fromisoformat(event["utc"].replace("Z", "+00:00")) < now
+    ]
+    if past:
+        first = past[0]["id"]
+        lines.append(
+            f"WARNING: {len(past)} scheduled events have times in the past "
+            f"(first: {first}). Local validation does not check AWS completion "
+            "and does not remove these events."
+        )
+    return lines
 
 
 def _verify_remote_branches(snapshot: dict, completed: list[str] | None = None) -> None:
@@ -184,7 +267,6 @@ def _verify_remote_branches(snapshot: dict, completed: list[str] | None = None) 
 
 
 def apply(plan: Path, profile: str) -> None:
-    proposed = compile_plan(plan)
     session = _session(profile)
     table = _ddb(session)
     item = _state(table)
@@ -195,8 +277,20 @@ def apply(plan: Path, profile: str) -> None:
     progress = _progress(item) if item else {"completed": [], "prs": {}, "attempts": {}, "errors": [], "alerts": []}
     if item:
         old = load_snapshot(session.client("s3"), BUCKET, item["data_revision"])
+        if old["format"] == 2:
+            from plan_update import reconcile_operations_plan
+
+            proposed, warnings = reconcile_operations_plan(plan, old, progress)
+            for warning in warnings:
+                print(f"WARNING: {warning}")
+        else:
+            proposed = compile_plan(plan)
         _validate_history(old, proposed, progress["completed"], progress)
-    _enough_time(proposed, progress["completed"])
+        if old["format"] == 2:
+            progress = _reconcile_future_progress(old, proposed, progress)
+    else:
+        proposed = compile_plan(plan)
+    _warn_due_soon(proposed, progress["completed"])
     _verify_remote_branches(proposed, progress["completed"])
     raw = canonical(proposed)
     revision = digest(raw)
@@ -217,91 +311,21 @@ def apply(plan: Path, profile: str) -> None:
         )
     elif item["data_revision"] != revision:
         table.update_item(
-            Key={"pk": "QUEUE"}, UpdateExpression="SET data_revision=:new",
-            ConditionExpression="data_revision=:old AND paused=:yes AND (attribute_not_exists(lease_until) OR lease_until<:now)",
-            ExpressionAttributeValues={":new": revision, ":old": item["data_revision"],
-                                       ":yes": True, ":now": int(time.time())},
+            Key={"pk": "QUEUE"},
+            UpdateExpression="SET data_revision=:new, progress=:newprogress",
+            ConditionExpression=(
+                "data_revision=:old AND progress=:oldprogress AND paused=:yes "
+                "AND (attribute_not_exists(lease_until) OR lease_until<:now)"
+            ),
+            ExpressionAttributeValues={
+                ":new": revision, ":old": item["data_revision"],
+                ":oldprogress": item["progress"],
+                ":newprogress": json.dumps(progress, separators=(",", ":")),
+                ":yes": True, ":now": int(time.time()),
+            },
         )
     print(f"Staged {len(proposed['schedule']['events'])} operations in S3: {revision}")
     print("Publication remains PAUSED. Explicitly run `resume` after reviewing the calendar.")
-
-
-def migrate(plan: Path, profile: str, *, execute: bool = False) -> None:
-    """Preview or atomically stage an explicit-operation snapshot over legacy state."""
-    from migration import migrate_progress
-
-    proposed = compile_plan(plan)
-    if proposed["format"] != 2:
-        raise RuntimeError("migrate requires an explicit operations plan")
-    session = _session(profile)
-    table = _ddb(session)
-    item = _state(table)
-    if not item or item.get("paused") is not True:
-        raise RuntimeError("pause the existing Publisher queue before migration")
-    if item.get("sync_pending") or int(item.get("lease_until", 0)) >= int(time.time()):
-        raise RuntimeError("active lease or incomplete synchronization; inspect live queue")
-
-    previous = load_snapshot(session.client("s3"), BUCKET, item["data_revision"])
-    if previous["format"] != 1:
-        raise RuntimeError("migrate only supports an active legacy format 1 snapshot")
-    progress = _progress(item)
-    active_boundary = None
-    if not item.get("activation_all", True):
-        active_boundary = item.get("activation_through")
-        if not active_boundary:
-            raise RuntimeError("restricted activation has no valid boundary")
-    translated, new_boundary, summary = migrate_progress(
-        previous, proposed, progress, active_boundary
-    )
-    print(
-        f"Migration preview: {summary['mapped_prs']} PRs, "
-        f"{summary['old_completed']} -> {summary['new_completed']} completed events, "
-        f"{summary['published_releases']} already published releases"
-    )
-    print(f"Next event: {summary['next_event'] or '(queue complete)'}")
-    if not execute:
-        print("Preview only. Run migrate with --apply to stage the migration.")
-        return
-
-    _enough_time(proposed, translated["completed"])
-    _verify_remote_branches(proposed, translated["completed"])
-    raw = canonical(proposed)
-    revision = digest(raw)
-    key = f"snapshots/{revision}.json"
-    s3 = session.client("s3")
-    try:
-        existing = s3.get_object(Bucket=BUCKET, Key=key)["Body"].read()
-        if existing != raw:
-            raise RuntimeError("snapshot key collision or corrupted S3 object")
-    except s3.exceptions.NoSuchKey:
-        s3.put_object(
-            Bucket=BUCKET, Key=key, Body=raw,
-            ContentType="application/json", IfNoneMatch="*",
-        )
-
-    # Commit the snapshot revision, mapped PR records, and completed events
-    # atomically. Guard against changes to the state between preview and write.
-    values = {
-        ":new": revision, ":old": item["data_revision"],
-        ":newprogress": json.dumps(translated, separators=(",", ":")),
-        ":oldprogress": item["progress"], ":paused": True,
-        ":now": int(time.time()),
-    }
-    update = "SET data_revision=:new, progress=:newprogress"
-    if new_boundary is not None:
-        update += ", activation_through=:newboundary"
-        values[":newboundary"] = new_boundary
-    table.update_item(
-        Key={"pk": "QUEUE"},
-        UpdateExpression=update,
-        ConditionExpression=(
-            "data_revision=:old AND progress=:oldprogress AND paused=:paused "
-            "AND (attribute_not_exists(lease_until) OR lease_until<:now)"
-        ),
-        ExpressionAttributeValues=values,
-    )
-    print(f"Migrated state and staged snapshot {revision}")
-    print("Publisher remains PAUSED. Review calendar --live, then resume explicitly.")
 
 
 def _validate_blocked_retry(snapshot: dict, progress: dict, *, now: datetime) -> str:
@@ -343,7 +367,7 @@ def set_paused(paused: bool, profile: str, *, retry_blocked: bool = False) -> No
             )
             print(f"Retrying blocked event: {event_id}")
         else:
-            _enough_time(snapshot, progress["completed"])
+            _warn_due_soon(snapshot, progress["completed"])
         _verify_remote_branches(snapshot, progress["completed"])
     table.update_item(
         Key={"pk": "QUEUE"}, UpdateExpression="SET paused=:new",
@@ -394,22 +418,15 @@ def main(argv=None) -> None:
         "--retry-blocked", action="store_true",
         help="retry today's recorded blocked event during the execution window",
     )
-    migration_cmd = commands.add_parser("migrate")
-    migration_cmd.add_argument("plan", type=Path)
-    migration_cmd.add_argument(
-        "--apply", action="store_true",
-        help="atomically stage the new snapshot and remap existing progress",
-    )
     builder = commands.add_parser("build")
     builder.add_argument("--zip", type=Path, default=ROOT / "build" / "publisher.zip")
+    builder.add_argument(
+        "--git-layer", action="store_true",
+        help="also build the Amazon Linux 2023 Git layer using Docker or Podman",
+    )
     args = parser.parse_args(argv)
     if args.command in ("validate", "preview"):
         snapshot = compile_plan(args.plan)
-        print(
-            f"Valid: {len(snapshot['queue']['entries'])} PRs, "
-            f"{len(snapshot['releases']['releases'])} releases, "
-            f"{len(snapshot['schedule']['events'])} events"
-        )
         for event in snapshot["schedule"]["events"]:
             subject = (
                 event["release"]
@@ -420,10 +437,10 @@ def main(argv=None) -> None:
         if args.command == "preview":
             save(args.html, snapshot, paused=False, revision="local preview")
             print(f"HTML preview: {args.html}")
+        for line in _validation_summary(snapshot):
+            print(line)
     elif args.command == "apply":
         apply(args.plan, args.profile)
-    elif args.command == "migrate":
-        migrate(args.plan, args.profile, execute=args.apply)
     elif args.command == "calendar":
         snapshot, progress, paused, revision = live(args.profile)
         save(args.output, snapshot, progress, paused=paused, revision=revision)
@@ -435,6 +452,10 @@ def main(argv=None) -> None:
         )
     elif args.command == "build":
         build(args.zip)
+        if args.git_layer:
+            from git_layer import build_git_layer
+
+            build_git_layer(ROOT / "build" / "git-layer.zip")
 
 
 if __name__ == "__main__":
