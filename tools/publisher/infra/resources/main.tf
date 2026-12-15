@@ -114,8 +114,8 @@ resource "aws_iam_role_policy" "runner" {
   ] })
 }
 resource "aws_lambda_layer_version" "git" {
-  layer_name               = "${local.prefix}-git"
-  filename                 = "${path.module}/../../build/git-layer.zip"
+  layer_name = "${local.prefix}-git"
+  filename   = "${path.module}/../../build/git-layer.zip"
   # Local QA validates this root without Docker; deployment requires the layer ZIP.
   source_code_hash         = fileexists("${path.module}/../../build/git-layer.zip") ? filebase64sha256("${path.module}/../../build/git-layer.zip") : null
   compatible_runtimes      = ["python3.12"]
