@@ -1,5 +1,7 @@
 # Catalog Health Aggregator
 
+[![Code quality](https://github.com/aleksei-sapozhnikov/aggregator/actions/workflows/code-quality.yml/badge.svg?branch=main&event=push)](https://github.com/aleksei-sapozhnikov/aggregator/actions/workflows/code-quality.yml)
+
 Catalog Health Aggregator shows how failures in technical services affect
 user-facing products and helps explain why a product is unhealthy.
 
