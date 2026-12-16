@@ -15,9 +15,35 @@ from .github_client import Retryable
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
 _BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*\Z")
 _TIMEOUT_SECONDS = 180
+_SAFE_PATH = re.compile(r"[A-Za-z0-9_./@+ -]{1,240}\Z")
+
+
+class RebaseConflict(Retryable):
+    """A verified unmerged index; retry only after either remote ref changes."""
+
+    def __init__(self, head: str, base: str, paths: list[str]):
+        self.head = head
+        self.base = base
+        self.paths = paths
+        super().__init__(
+            "Git operation rebase failed (merge conflict); conflicting files: "
+            + ", ".join(paths)
+        )
+
+
+class GitFailure(Retryable):
+    """A Git failure with safe diagnostics, not raw command output."""
+
+
+def _operation(args: list[str]) -> str:
+    index = 0
+    while index < len(args) and args[index] == "-c":
+        index += 2
+    return args[index] if index < len(args) else "unknown"
 
 
 def _run(git: str, args: list[str], *, cwd: Path, env: dict) -> str:
+    operation = _operation(args)
     try:
         result = subprocess.run(
             [git, *args], cwd=cwd, env=env, text=True,
@@ -26,14 +52,23 @@ def _run(git: str, args: list[str], *, cwd: Path, env: dict) -> str:
         )
     except (OSError, subprocess.TimeoutExpired):
         raise Retryable(
-            f"Git operation unavailable or timed out: {args[0]}"
+            f"Git operation unavailable or timed out: {operation}"
         ) from None
     if result.returncode:
-        # Git's stderr can include credentials, remote URLs, or source content.
-        # Only the operation name and exit status are safe to expose.
-        raise Retryable(
-            f"Git operation {args[0]} failed (exit {result.returncode}); "
-            "check branch ancestry, conflicts, and write permissions"
+        # Never expose raw stderr, command arguments, or remote URLs.
+        diagnostic = (result.stderr or "").lower()
+        category = "inspect branch ancestry, conflicts, and permissions"
+        if (
+            "patch is empty" in diagnostic
+            or "previous cherry-pick is now empty" in diagnostic
+        ):
+            category = "empty commit during replay; operator review required"
+        elif "authentication failed" in diagnostic or "permission denied" in diagnostic:
+            category = "authentication or write permission failure"
+        elif "could not resolve host" in diagnostic or "connection timed out" in diagnostic:
+            category = "network or DNS failure"
+        raise GitFailure(
+            f"Git operation {operation} failed (exit {result.returncode}); {category}"
         )
     return result.stdout.strip()
 
@@ -123,12 +158,25 @@ def rebase_source_branch(
             raise Retryable("owned source suffix contains merge commits or has changed")
 
         run("switch", "--quiet", "--detach", head)
-        run(
-            "-c", "user.name=aggregator-publisher",
-            "-c", "user.email=aggregator-publisher@users.noreply.github.com",
-            "rebase", "--reapply-cherry-picks", "--empty=stop",
-            "--onto", base, upstream,
-        )
+        try:
+            run(
+                "-c", "user.name=aggregator-publisher",
+                "-c", "user.email=aggregator-publisher@users.noreply.github.com",
+                "rebase", "--reapply-cherry-picks", "--empty=stop",
+                "--onto", base, upstream,
+            )
+        except GitFailure:
+            unmerged = run("diff", "--name-only", "--diff-filter=U", "-z")
+            if unmerged:
+                # File names are untrusted. Keep bounded, printable repository paths.
+                from ..publication.notifications import sanitize
+
+                paths = sorted({
+                    sanitize(path) if _SAFE_PATH.fullmatch(path) else "[REDACTED PATH]"
+                    for path in unmerged.split("\0") if path
+                })[:20]
+                raise RebaseConflict(head, base, paths) from None
+            raise
         rewritten = run("rev-parse", "HEAD")
         if rewritten == head:
             raise Retryable("rebase did not rewrite an outdated source branch")
@@ -162,8 +210,14 @@ def ensure_clean_branch(client, row, record: dict, *, save, now: datetime) -> No
         raise ValueError("invalid expected_source_commits")
     head = client.branch(branch)["commit"]["sha"]
     base = client.branch("main")["commit"]["sha"]
+    previous = record.get("preparation_conflict")
+    if previous and previous["head"] == head and previous["base"] == base:
+        raise RebaseConflict(head, base, previous["paths"])
     compare = client.compare(base, head)
     if compare["ahead_by"] == count and compare["behind_by"] == 0:
+        if previous:
+            record.pop("preparation_conflict", None)
+            save()
         return
     if compare["ahead_by"] < count:
         raise Retryable(
@@ -171,9 +225,16 @@ def ensure_clean_branch(client, row, record: dict, *, save, now: datetime) -> No
             "review expected_source_commits"
         )
 
-    rewritten = rebase_source_branch(
-        client.repo, branch, head, base, count, client.token,
-    )
+    try:
+        rewritten = rebase_source_branch(
+            client.repo, branch, head, base, count, client.token,
+        )
+    except RebaseConflict as error:
+        record["preparation_conflict"] = {
+            "head": error.head, "base": error.base, "paths": error.paths,
+        }
+        save()
+        raise
     actual = client.branch(branch)["commit"]["sha"]
     if actual != rewritten:
         raise Retryable("rebased source head could not be verified through GitHub")
@@ -186,4 +247,5 @@ def ensure_clean_branch(client, row, record: dict, *, save, now: datetime) -> No
         "completed_at": now.astimezone(timezone.utc).isoformat(),
     }
     record["head_sha"] = rewritten
+    record.pop("preparation_conflict", None)
     save()

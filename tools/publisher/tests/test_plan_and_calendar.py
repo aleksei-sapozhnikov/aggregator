@@ -83,16 +83,17 @@ class PublisherTests(unittest.TestCase):
     def test_execution_window_differs_from_planning_window(self):
         config = self.build(sample())["config"]
         self.assertEqual("20:30", config["start_window"]["through"])
-        self.assertEqual("22:00", config["execution_window"]["through"])
+        self.assertEqual("23:59", config["execution_window"]["through"])
         for local_hour, expected in (
             ("09:00", True), ("20:30", True), ("20:45", True),
-            ("21:01", True), ("22:00", True), ("22:05", False)
+            ("21:01", True), ("22:00", True), ("23:59", True),
+            ("00:00", False), ("08:59", False)
         ):
             with self.subTest(local_hour=local_hour):
                 now = datetime.fromisoformat(f"2026-11-10T{local_hour}:00+01:00")
                 self.assertEqual(expected, allowed_start(now, config))
 
-    def test_overdue_event_executes_before_22(self):
+    def test_overdue_event_executes_before_midnight(self):
         snapshot = self.build(sample())
         state = MagicMock()
         progress = {"completed": []}
@@ -113,7 +114,7 @@ class PublisherTests(unittest.TestCase):
         execute.assert_called_once()
         state.save.assert_called_once()
 
-    def test_overdue_event_defers_after_22_except_at_final_cutoff(self):
+    def test_overdue_event_defers_at_midnight_except_at_final_cutoff(self):
         snapshot = self.build(sample())
         state = MagicMock()
         progress = {"completed": []}
@@ -127,16 +128,24 @@ class PublisherTests(unittest.TestCase):
                 patch.object(runner, "_execute") as execute:
             today = runner.run(
                 dry_run=False, reconcile=True,
-                now=datetime.fromisoformat("2026-11-10T22:05:00+01:00"),
+                now=datetime.fromisoformat("2026-11-11T00:00:00+01:00"),
             )
             deadline = runner.run(
                 dry_run=False, reconcile=True,
-                now=datetime.fromisoformat("2026-11-12T22:05:00+01:00"),
+                now=datetime.fromisoformat("2026-11-13T00:00:00+01:00"),
             )
         self.assertEqual("deferred", today["status"])
         self.assertEqual("deadline_missed", deadline["status"])
         state.pause_owned.assert_called_once()
         execute.assert_not_called()
+
+    def test_active_standard_snapshot_is_extended_without_rewrite(self):
+        config = self.build(sample())["config"]
+        config["execution_window"]["through"] = "22:00"
+        self.assertTrue(allowed_start(
+            datetime.fromisoformat("2026-11-10T23:59:00+01:00"), config
+        ))
+        self.assertEqual("22:00", config["execution_window"]["through"])
 
     def test_existing_snapshot_uses_its_configured_execution_window(self):
         config = self.build(sample())["config"]
