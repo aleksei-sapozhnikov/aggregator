@@ -54,6 +54,7 @@ def alert(
     event: dict,
     reason: str,
     execution_id: str,
+    status: str = "blocked",
     log_group: str = "",
     log_stream: str = "",
     region: str = "",
@@ -61,7 +62,7 @@ def alert(
     if not enabled or not topic_arn:
         return False
     clean = sanitize(reason)
-    signature = hashlib.sha256(f"{event['id']}:{clean}".encode()).hexdigest()
+    signature = hashlib.sha256(f"{event['id']}:{status}:{clean}".encode()).hexdigest()
     if signature in progress.setdefault("alerts", []):
         return False
     timestamp = datetime.now(timezone.utc).isoformat()
@@ -73,6 +74,10 @@ def alert(
         "pr_number": progress.get("prs", {})
         .get(str(event["queue_id"]), {})
         .get("number"),
+        "pr_url": progress.get("prs", {})
+        .get(str(event["queue_id"]), {}).get("url"),
+        "status": status,
+        "queue_blocked": True,
         "event_id": event["id"],
         "timestamp_utc": timestamp,
         "scheduled_local": event["local"],
@@ -87,7 +92,7 @@ def alert(
     try:
         sns.publish(
             TopicArn=topic_arn,
-            Subject=f"Aggregator publication blocked: {event['id']}",
+            Subject=f"Aggregator publication {status}: {event['id']}",
             Message=json.dumps(details, indent=2),
         )
     except OPERATION_ERRORS as error:

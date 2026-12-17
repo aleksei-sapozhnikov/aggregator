@@ -12,13 +12,13 @@ from zoneinfo import ZoneInfo
 from ..github import branch_rebase, pull_requests, releases
 from ..github.github_client import Retryable
 from . import notifications
-from .config import queue_digest
+from .config import execution_window, queue_digest
 from .snapshot_state import Busy, schedule_digest
 
 
 def allowed_start(now: datetime, config: dict) -> bool:
     local = now.astimezone(ZoneInfo(config["timezone"]))
-    window = config.get("execution_window", config["start_window"])
+    window = execution_window(config)
     start, end = window["from"], window["through"]
     return (
         config["start_date"] <= local.date().isoformat() <= config["end_date"]
@@ -70,7 +70,7 @@ class Runner:
             None,
         )
 
-    def _alert(self, progress, event, reason, execution_id):
+    def _alert(self, progress, event, reason, execution_id, *, status="blocked"):
         if not self.sns:
             return
         sent = notifications.alert(
@@ -80,6 +80,7 @@ class Runner:
             progress,
             event=event,
             reason=reason,
+            status=status,
             execution_id=execution_id,
             log_group=os.environ.get("AWS_LAMBDA_LOG_GROUP_NAME", ""),
             log_stream=os.environ.get("AWS_LAMBDA_LOG_STREAM_NAME", ""),
@@ -124,9 +125,7 @@ class Runner:
             local = now.astimezone(ZoneInfo(self.config["timezone"]))
             if local.date().isoformat() > self.config["end_date"] or (
                 local.date().isoformat() == self.config["end_date"]
-                and local.strftime("%H:%M") > self.config.get(
-                    "execution_window", self.config["start_window"]
-                )["through"]
+                and local.strftime("%H:%M") > execution_window(self.config)["through"]
             ):
                 item = self.state.read()
                 if self.next_event(item["progress"]):
@@ -189,6 +188,12 @@ class Runner:
                 }
             try:
                 result = self._execute(event, progress, now)
+                if result.get("preparation_conflict"):
+                    # PR identity is already durable; alert before completing this event.
+                    self._alert(
+                        progress, event, result["preparation_conflict"],
+                        execution_id, status="awaiting_resolution",
+                    )
                 progress["completed"].append(event["id"])
                 progress["last_execution_id"] = execution_id
                 self.state.save(progress)
@@ -196,6 +201,21 @@ class Runner:
                 # successfully recorded PR open/merge operation.
                 self._reconcile_optional_metadata(event, result)
                 return {"status": "completed", "event_id": event["id"], **result}
+            except branch_rebase.RebaseConflict as error:
+                reason = notifications.sanitize(str(error))
+                self._alert(
+                    progress, event, reason, execution_id,
+                    status="awaiting_resolution",
+                )
+                print(json.dumps({
+                    "level": "warning", "event_id": event["id"],
+                    "status": "awaiting_resolution", "reason": reason,
+                    "git_operation": "rebase", "queue_blocked": True,
+                }))
+                return {
+                    "status": "awaiting_resolution", "event_id": event["id"],
+                    "reason": reason,
+                }
             except pull_requests.MergeNotReady as error:
                 return self._retry(progress, event, str(error), execution_id, "deferred")
             except pull_requests.Deferred as error:
@@ -245,7 +265,7 @@ class Runner:
             self._alert(
                 progress, event,
                 f"publication retry needed (three or more attempts): {clean}",
-                execution_id,
+                execution_id, status=status,
             )
         print(json.dumps({
             "level": "warning",
@@ -295,6 +315,7 @@ class Runner:
             return {"tag": event["release"], "url": published["url"]}
         row = self.rows[event["queue_id"]]
         record = progress.setdefault("prs", {}).setdefault(str(row["id"]), {})
+        preparation_conflict = None
         # Refresh stacked branches before their PR is opened, not just after
         # GitHub refuses a merge. Only the owned commit suffix is replayed.
         if row.get("source_mode") == "new" and row.get("expected_source_commits"):
@@ -304,10 +325,15 @@ class Runner:
                 pull_requests._same_repo(tracked_pr, self.repo.repo, row["branch"])
                 already_merged = bool(tracked_pr.get("merged_at"))
             if not already_merged:
-                branch_rebase.ensure_clean_branch(
-                    self.repo, row, record,
-                    save=lambda: self.state.save(progress), now=now,
-                )
+                try:
+                    branch_rebase.ensure_clean_branch(
+                        self.repo, row, record,
+                        save=lambda: self.state.save(progress), now=now,
+                    )
+                except branch_rebase.RebaseConflict as error:
+                    if event["action"] != "open_pr":
+                        raise
+                    preparation_conflict = notifications.sanitize(str(error))
         if event["action"] == "open_pr":
             scheduled_at = datetime.fromisoformat(event["utc"].replace("Z", "+00:00"))
             already_open = pull_requests.find_exact(
@@ -327,6 +353,7 @@ class Runner:
                 if already_open
                 else record.get("number"),
                 known_head=record.get("merge_attempt_sha") or record.get("head_sha"),
+                draft=preparation_conflict is not None,
             )
             record.update(
                 {
@@ -341,7 +368,15 @@ class Runner:
                 }
             )
             self.state.save(progress)
-            return {"pr": pr["number"]}
+            result = {"pr": pr["number"]}
+            if preparation_conflict:
+                result["preparation_conflict"] = preparation_conflict
+                print(json.dumps({
+                    "level": "warning", "event_id": event["id"],
+                    "status": "awaiting_resolution", "pr": pr["number"],
+                    "reason": preparation_conflict, "queue_blocked": True,
+                }))
+            return result
         if row.get("source_mode") == "existing_open" and not record.get("head_sha"):
             number = row["existing_pr_number"]
             pr = self.repo.pr(number)
