@@ -125,7 +125,7 @@ help:
 	@echo "  qa-format        -> format and test selected modules, then scan secrets"
 	@echo "  qa-check         -> check and test selected modules, then scan secrets"
 	@echo "  qa-secrets       -> scan repository secrets with TruffleHog"
-	@echo "  deps-audit       -> check npm dependency advisories and update suggestions"
+	@echo "  deps-audit       -> run dependency checks and report all results"
 	@echo ""
 	@echo "Positional module selection (omit names to check all):"
 	@echo "  make qa-format aggregator aggregator-ui"
@@ -267,4 +267,4 @@ qa-secrets:
 	python tools/code_qa/src/main.py qa-secrets
 
 deps-audit:
-	python tools/dependency_audit/src/check_npm.py
+	python tools/dependency_audit/src/check_deps.py
