@@ -19,40 +19,41 @@ check_deps = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(check_deps)
 
 
+def run_scripts(
+    exit_codes: tuple[int, ...]
+) -> subprocess.CompletedProcess[str]:
+    """Execute the runner against temporary scripts instead of real audits."""
+    with tempfile.TemporaryDirectory() as temporary:
+        checks = []
+        for index, exit_code in enumerate(exit_codes):
+            script = Path(temporary) / f"check_{index}.py"
+            script.write_text(
+                f"import sys\nprint('output {index}')\n"
+                f"print('error {index}', file=sys.stderr)\n"
+                f"raise SystemExit({exit_code})\n",
+                encoding="utf-8",
+            )
+            checks.append((f"check-{index}", str(script)))
+        code = (
+            "import runpy\nfrom pathlib import Path\n"
+            f"runner = runpy.run_path({str(RUNNER)!r})\n"
+            f"checks = tuple((name, Path(path)) for name, path in {checks!r})\n"
+            "raise SystemExit(runner['run_checks'](checks))\n"
+        )
+        return subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+
+
 class DependencyRunnerTests(unittest.TestCase):
     """Verify continuation, output preservation, and the final exit status."""
 
-    def run_scripts(
-        self, exit_codes: tuple[int, ...]
-    ) -> subprocess.CompletedProcess[str]:
-        """Execute the runner against temporary scripts instead of real audits."""
-        with tempfile.TemporaryDirectory() as temporary:
-            checks = []
-            for index, exit_code in enumerate(exit_codes):
-                script = Path(temporary) / f"check_{index}.py"
-                script.write_text(
-                    f"import sys\nprint('output {index}')\n"
-                    f"print('error {index}', file=sys.stderr)\n"
-                    f"raise SystemExit({exit_code})\n",
-                    encoding="utf-8",
-                )
-                checks.append((f"check-{index}", str(script)))
-            code = (
-                "import runpy\nfrom pathlib import Path\n"
-                f"runner = runpy.run_path({str(RUNNER)!r})\n"
-                f"checks = tuple((name, Path(path)) for name, path in {checks!r})\n"
-                "raise SystemExit(runner['run_checks'](checks))\n"
-            )
-            return subprocess.run(
-                [sys.executable, "-c", code],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=30,
-            )
-
     def test_failure_preserves_output_and_runs_later_checks(self) -> None:
-        result = self.run_scripts((2, 0, 1))
+        result = run_scripts((2, 0, 1))
         self.assertEqual(result.returncode, 1)
         for index in range(3):
             self.assertIn(f"output {index}", result.stdout)
@@ -63,7 +64,7 @@ class DependencyRunnerTests(unittest.TestCase):
         self.assertIn("check-2: FAILED (exit 1)", summary)
 
     def test_all_checks_pass(self) -> None:
-        result = self.run_scripts((0, 0))
+        result = run_scripts((0, 0))
         self.assertEqual(result.returncode, 0)
         self.assertIn("check-0: PASSED", result.stdout)
         self.assertIn("check-1: PASSED", result.stdout)
