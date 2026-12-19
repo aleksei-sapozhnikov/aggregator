@@ -53,6 +53,104 @@ make up ENV=local
 make rebuild-recreate ENV=local-demo
 ```
 
+## Reproduce a product failure and recovery
+
+This walkthrough uses `local-demo` to follow one service signal from
+`UP` to `DOWN` and back to `UP`, including its impact on Commerce Platform.
+Run the commands from the repository root. Use `curl.exe` instead of `curl`
+if your PowerShell session aliases `curl` to `Invoke-WebRequest`.
+
+The demo YAML defines `Availability heartbeat responds` (`sg_dc0a314b`) on
+Order Capture Service (`it_5a9ca947`) in
+[`signals-http-poll.yaml`](../services/catalog/catalog/demo/signals-http-poll.yaml).
+The item names and dependency edges are defined in
+[`catalog-items.yaml`](../services/catalog/catalog/demo/catalog-items.yaml) and
+[`catalog-dependencies.yaml`](../services/catalog/catalog/demo/catalog-dependencies.yaml).
+One dependency path is shown below; each item depends on the next:
+
+```text
+Commerce Platform (it_e7f7ec2d)
+  -> Commerce Line Core (it_6307a2a8)
+  -> Commerce Core (it_8be9ba4f)
+  -> Order Domain (it_144bbdb0)
+  -> Order Intake Hub (it_008a7af7)
+  -> Order Capture Service (it_5a9ca947)
+```
+
+Commerce Platform also reaches Order Domain through Commerce Extensions
+(`it_5b917d99`). A `DOWN` signal on Order Capture Service propagates up both
+paths to Commerce Platform.
+
+1. Start the demo if it is not already running:
+
+   ```shell
+   make up ENV=local-demo
+   ```
+
+2. Remove chaos-maker from the running demo, then reset any failures it left
+   behind by restarting all three dummy services:
+
+   ```shell
+   make down-svc ENV=local-demo chaos-maker
+   make restart-svc ENV=local-demo dummy-java dummy-python dummy-javascript
+   ```
+
+   `down-svc` runs Compose `rm --stop --force` for the selected service.
+   Removing chaos-maker stops new random failures, but does not reset health
+   points already marked `DOWN`. The dummy services store health points in
+   memory and default to `UP` after restart. Keep chaos-maker removed until
+   step 6; running `make up ENV=local-demo` again would start it again.
+
+3. Open `http://localhost:3000` and select **Commerce Platform**. Wait until
+   Commerce Platform and Order Capture Service show `UP`, with
+   `Unhealthy signals (0)` on Commerce Platform. Do not inject the failure
+   until this baseline is visible. The signal polling interval defaults to
+   30 seconds, and the UI refreshes health every 10 seconds, so allow at
+   least one full polling cycle plus a UI refresh after each change.
+   You can also check the dummy signal directly:
+
+   ```shell
+   curl -fsS http://localhost:8081/health/sg_dc0a314b
+   ```
+
+   Expect JSON containing `"status": "UP"`. This direct check confirms the
+   dummy state; the UI confirms Aggregator has observed it.
+
+4. Fail the signal:
+
+   ```shell
+   curl -fsS http://localhost:8081/set-health/sg_dc0a314b/down
+   ```
+
+   Expect JSON containing `"status": "DOWN"`. After Aggregator's next signal
+   poll and the next UI refresh, Order Capture Service and Commerce Platform
+   should show `DOWN`. On Commerce Platform, expand **Unhealthy signals (1)**:
+   find **Order Capture Service**, labeled **Dependency**, with
+   **Availability heartbeat responds** beneath it. This identifies the
+   failing check behind the product status even though the service is several
+   levels below the product. Select the signal to inspect its catalog
+   definition, or select the dependency name to open Order Capture Service.
+
+5. Restore the same signal:
+
+   ```shell
+   curl -fsS http://localhost:8081/set-health/sg_dc0a314b/up
+   ```
+
+   Expect JSON containing `"status": "UP"`. Wait for the next signal poll
+   and UI refresh. Confirm the signal is `UP` under Order Capture Service's
+   **Healthy signals**, both the service and Commerce Platform are `UP`, and
+   Commerce Platform has `Unhealthy signals (0)` again.
+
+6. Resume automatic demo failures when finished:
+
+   ```shell
+   make up-svc ENV=local-demo chaos-maker
+   ```
+
+   Random failures and recoveries will resume, so the demo may become
+   unhealthy again.
+
 ## Local ports
 
 The default local demo exposes:
