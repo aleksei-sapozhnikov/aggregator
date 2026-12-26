@@ -163,6 +163,15 @@ class DescriptionTests(unittest.TestCase):
         ):
             self.assertEqual(remediation.update_type(previous, proposed), expected)
 
+    def test_browser_line_endings_preserve_manual_text(self):
+        body = remediation.description(report(), [])
+        existing = ("Human context\n" + body + "\nHuman review notes\n").replace(
+            "\n", "\r\n"
+        )
+        result = remediation.replace_description(existing, body)
+        self.assertTrue(result.startswith("Human context\r\n"))
+        self.assertTrue(result.endswith("Human review notes\r\n"))
+
 
 if __name__ == "__main__":
     unittest.main()
