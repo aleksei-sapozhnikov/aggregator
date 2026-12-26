@@ -36,15 +36,28 @@ with its changed-file scope. These hooks do not invoke whole-module tests.
 
 ## Dependency checks
 
-Check npm dependency advisories and available updates:
+Run dependency checks and collect all results:
 
 ```shell
 make deps-audit
-python tools/dependency_audit/src/check_npm.py
+python tools/dependency_audit/src/check_deps.py
 ```
 
-The command fails on npm audit findings at `moderate` severity or above. Outdated
-packages are printed as update suggestions only.
+The runner executes every registered check even if an earlier check fails or
+cannot start, then prints a summary. It exits nonzero if any check fails.
+Currently only npm is registered; Java, Python, and Go audits are not yet
+implemented. The npm check fails on audit findings at `moderate` severity or
+above. Outdated packages are printed as update suggestions only.
+
+The [Dependency audit workflow](../.github/workflows/dependency-audit.yml) checks
+npm dependencies using `make deps-audit` as a separate check on pull requests to
+`main` (opened, reopened, updated, or marked ready for review). It also runs every
+Sunday at 05:00 UTC (`0 5 * * 0`) and can be started manually from the GitHub Actions
+tab using **Run workflow**. The first manual run can be made after the workflow
+is merged into `main`.
+
+For GitHub App setup for dependency update PRs, see the
+[dependency audit guide](../tools/dependency_audit/README.md#github-app-for-update-prs).
 
 ## Git hooks
 
