@@ -56,14 +56,14 @@ No second audit is performed to generate the report.
 
 The version 1 report has these fields:
 
-| Field | Meaning |
-| --- | --- |
-| `schema_version` | Contract version, currently `1`. |
-| `commit` | Full audited Git commit SHA. |
-| `audit_level` | Blocking severity threshold. |
-| `status` | `clean` (no blocking findings), `findings` (blocking findings), or `error` (technical execution error). |
-| `modules` | Ecosystem/module results; partial results survive errors. |
-| `errors` | Technical errors with ecosystem, module, and operation context. |
+| Field            | Meaning                                                                                                 |
+| ---------------- | ------------------------------------------------------------------------------------------------------- |
+| `schema_version` | Contract version, currently `1`.                                                                        |
+| `commit`         | Full audited Git commit SHA.                                                                            |
+| `audit_level`    | Blocking severity threshold.                                                                            |
+| `status`         | `clean` (no blocking findings), `findings` (blocking findings), or `error` (technical execution error). |
+| `modules`        | Ecosystem/module results; partial results survive errors.                                               |
+| `errors`         | Technical errors with ecosystem, module, and operation context.                                         |
 
 Each module contains `ecosystem`, repository-relative `path`, `dependencies`,
 `findings`, and `updates`. `dependencies` records actual locked `package`,
@@ -81,7 +81,11 @@ for inherited npm advisories, and `remediation`. For example:
   "type": "direct",
   "severity": "high",
   "advisories": [
-    {"title": "Example advisory", "id": "GHSA-example", "url": "https://github.com/advisories/GHSA-example"}
+    {
+      "title": "Example advisory",
+      "id": "GHSA-example",
+      "url": "https://github.com/advisories/GHSA-example"
+    }
   ],
   "related": [],
   "remediation": {
@@ -129,14 +133,14 @@ The workflow retains PRs targeting `main`, manual dispatch, and Sunday 05:00 UTC
    unavailable fixes, preparation details, and the update PR URL when available.
    Technical failures are never hidden with `continue-on-error`.
 
-| Situation | PR / manual run | Scheduled run |
-| --- | --- | --- |
-| Clean or optional updates only | Success, informational output | Success, informational output |
-| Findings below threshold | Success with warnings | Success with warnings |
-| Blocking findings with actionable fixes | Failure | Success only if preparation succeeds with a PR URL |
-| Blocking findings with no available fix | Failure | Success with explicit unresolved warnings |
-| Technical audit error / missing report | Failure | Failure |
-| Failed or unexpectedly skipped actionable preparation | Not run | Failure |
+| Situation                                             | PR / manual run               | Scheduled run                                      |
+| ----------------------------------------------------- | ----------------------------- | -------------------------------------------------- |
+| Clean or optional updates only                        | Success, informational output | Success, informational output                      |
+| Findings below threshold                              | Success with warnings         | Success with warnings                              |
+| Blocking findings with actionable fixes               | Failure                       | Success only if preparation succeeds with a PR URL |
+| Blocking findings with no available fix               | Failure                       | Success with explicit unresolved warnings          |
+| Technical audit error / missing report                | Failure                       | Failure                                            |
+| Failed or unexpectedly skipped actionable preparation | Not run                       | Failure                                            |
 
 Mixed actionable and unfixable findings require a successfully prepared PR and
 warnings for the unfixable findings. Preparation does not establish that any
