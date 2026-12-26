@@ -19,9 +19,7 @@ check_deps = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(check_deps)
 
 
-def run_scripts(
-    exit_codes: tuple[int, ...]
-) -> subprocess.CompletedProcess[str]:
+def run_scripts(exit_codes: tuple[int, ...]) -> subprocess.CompletedProcess[str]:
     """Execute the runner against temporary scripts instead of real audits."""
     with tempfile.TemporaryDirectory() as temporary:
         checks = []

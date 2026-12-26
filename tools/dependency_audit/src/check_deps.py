@@ -20,7 +20,9 @@ def run_checks(checks: tuple[tuple[str, Path], ...]) -> int:
             print(f"{name}: could not start check: {error}", flush=True)
             results.append((name, "ERROR"))
             continue
-        status = "PASSED" if result.returncode == 0 else f"FAILED (exit {result.returncode})"
+        status = (
+            "PASSED" if result.returncode == 0 else f"FAILED (exit {result.returncode})"
+        )
         results.append((name, status))
 
     print("=== Dependency audit summary ===", flush=True)
