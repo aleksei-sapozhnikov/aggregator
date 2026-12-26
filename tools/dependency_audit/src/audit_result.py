@@ -1,27 +1,27 @@
-"""Stable required check policy and human-readable Actions reporting."""
+"""Evaluate an audit policy and write portable JSON and Markdown results."""
 
 from __future__ import annotations
 
 import argparse
-import json
-import os
 from pathlib import Path
 
-from audit_report import actionable, blocking, findings, read_report
+from audit_report import actionable, blocking, findings, read_report, write_json
 from remediation import markdown
 
 
 def evaluate(
-    event: str,
+    mode: str,
     report: dict,
-    audit_job: str,
-    preparation_job: str,
+    audit_status: str,
+    preparation_status: str,
     outcome: str,
     url: str,
 ) -> tuple[bool, str]:
-    if audit_job != "success" or report["status"] == "error":
+    if mode not in ("check", "maintenance"):
+        raise ValueError(f"Unknown result policy mode: {mode}")
+    if audit_status != "success" or report["status"] == "error":
         return False, "Technical audit execution error."
-    if event != "schedule":
+    if mode == "check":
         if report["status"] == "findings":
             return False, "Blocking vulnerabilities require dependency updates."
         return (
@@ -34,9 +34,9 @@ def evaluate(
             "No actionable blocking updates; review any unresolved findings below.",
         )
     prepared = (
-        preparation_job == "success"
+        preparation_status == "success"
         and outcome in ("created", "updated", "reused")
-        and url.startswith("https://github.com/")
+        and url.startswith("https://")
     )
     return (
         prepared,
@@ -46,9 +46,24 @@ def evaluate(
     )
 
 
-def warning(message: str) -> None:
-    escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-    print(f"::warning::{escaped}")
+def remediation_text(finding: dict) -> str:
+    fix = finding["remediation"]
+    text = (
+        f"{fix['package']} → {fix['target'] or 'resolve within declared ranges'} (unverified)"
+        if fix
+        else "Unresolved: no available fix"
+    )
+    if fix and fix.get("major"):
+        text += "; major update requires review"
+    return text
+
+
+def warnings(report: dict) -> list[str]:
+    return [
+        f"{module['path']}: {finding['package']} ({finding['severity']}): {remediation_text(finding)}"
+        for module in report["modules"]
+        for finding in module["findings"]
+    ] + list(report["errors"])
 
 
 def summary(report: dict, message: str, outcome: str, url: str) -> str:
@@ -74,14 +89,7 @@ def summary(report: dict, message: str, outcome: str, url: str) -> str:
     updates = []
     for module in report["modules"]:
         for finding in module["findings"]:
-            fix = finding["remediation"]
-            remediation = (
-                f"{fix['package']} → {fix['target'] or 'resolve within declared ranges'} (unverified)"
-                if fix
-                else "Unresolved: no available fix"
-            )
-            if fix and fix.get("major"):
-                remediation += "; major update requires review"
+            remediation = remediation_text(finding)
             lines.append(
                 "| "
                 + " | ".join(
@@ -96,9 +104,6 @@ def summary(report: dict, message: str, outcome: str, url: str) -> str:
                     )
                 )
                 + " |"
-            )
-            warning(
-                f"{module['path']}: {finding['package']} ({finding['severity']}): {remediation}"
             )
         for update in module["updates"]:
             updates.append(
@@ -119,7 +124,6 @@ def summary(report: dict, message: str, outcome: str, url: str) -> str:
                     f"\n- Advisory: {markdown(advisory['title'])} ({markdown(advisory['id'])}); {markdown(advisory['url'] or '')}"
                 )
     for error in report["errors"]:
-        warning(error)
         lines.append(f"\n- Technical error: {markdown(error)}")
     lines.extend(
         [
@@ -134,36 +138,53 @@ def summary(report: dict, message: str, outcome: str, url: str) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--result", type=Path, required=True)
+    parser.add_argument("--mode", choices=("check", "maintenance"), required=True)
+    statuses = ("success", "failure", "skipped", "cancelled")
+    parser.add_argument("--audit-status", choices=statuses, required=True)
+    parser.add_argument("--preparation-status", choices=statuses, default="skipped")
+    parser.add_argument("--preparation-outcome", default="")
+    parser.add_argument("--pr-url", default="")
+    parser.add_argument("--preparation-detail", default="")
     args = parser.parse_args()
     try:
         report = read_report(args.report)
         success, message = evaluate(
-            os.environ["GITHUB_EVENT_NAME"],
+            args.mode,
             report,
-            os.environ.get("AUDIT_JOB", ""),
-            os.environ.get("PREPARATION_JOB", ""),
-            os.environ.get("PREPARATION_OUTCOME", ""),
-            os.environ.get("PR_URL", ""),
+            args.audit_status,
+            args.preparation_status,
+            args.preparation_outcome,
+            args.pr_url,
         )
         content = summary(
             report,
             message,
-            os.environ.get("PREPARATION_OUTCOME", ""),
-            os.environ.get("PR_URL", ""),
+            args.preparation_outcome,
+            args.pr_url,
         )
-        if os.environ.get("PREPARATION_DETAIL"):
-            detail = json.loads(os.environ["PREPARATION_DETAIL"])
-            content += f"\nPreparation details: {markdown(detail)}\n"
+        messages = warnings(report)
+        if args.preparation_detail:
+            content += f"\nPreparation details: {markdown(args.preparation_detail)}\n"
             if not success:
-                warning(str(detail))
+                messages.append(args.preparation_detail)
+        if not success:
+            messages.append(message)
     except (OSError, ValueError, KeyError, TypeError) as error:
         success = False
-        content = f"## Dependency audit result\n\nTechnical error: missing or invalid audit report: {markdown(error)}\n"
-        warning(content)
-    print(content)
-    if os.environ.get("GITHUB_STEP_SUMMARY"):
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
-            stream.write(content)
+        message = f"Technical error: missing or invalid audit report: {error}"
+        content = f"## Dependency audit result\n\n{markdown(message)}\n"
+        messages = [message]
+    write_json(
+        args.result,
+        {
+            "success": success,
+            "message": message,
+            "warnings": messages,
+            "summary": content,
+        },
+    )
+    print("Audit result: success" if success else "Audit result: failure")
     return int(not success)
 
 

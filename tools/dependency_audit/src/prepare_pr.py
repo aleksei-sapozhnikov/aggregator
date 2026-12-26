@@ -1,16 +1,15 @@
-"""Publish a single combined update branch on trusted scheduled runs only."""
+"""Publish a single combined update branch from explicit audit and repository inputs."""
 
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import subprocess
 import tempfile
 from pathlib import Path
 from urllib.parse import urlencode
 
-from audit_report import actionable, outputs, read_report, write_json
+from audit_report import actionable, read_report, write_json
 from remediation import (
     REMEDIATORS,
     dependency_changes,
@@ -31,19 +30,7 @@ def command(arguments: list[str], root: Path) -> str:
 
 
 def git(root: Path, *arguments: str) -> str:
-    # The installation token stays in GH_TOKEN, including for linked worktrees.
-    # Override persisted helpers without writing credentials to Git configuration.
-    return command(
-        [
-            "git",
-            "-c",
-            "credential.helper=",
-            "-c",
-            "credential.helper=!gh auth git-credential",
-            *arguments,
-        ],
-        root,
-    )
+    return command(["git", *arguments], root)
 
 
 def api(
@@ -116,7 +103,12 @@ def assert_fresh(root: Path, report: dict) -> None:
 
 
 def prepare(
-    root: Path, report: dict, repository: str, bot: str, progress: dict | None = None
+    root: Path,
+    report: dict,
+    repository: str,
+    bot: str,
+    progress: dict | None = None,
+    package_environment: dict[str, str] | None = None,
 ) -> dict:
     if report["status"] == "error" or not actionable(report):
         raise ValueError(
@@ -146,7 +138,6 @@ def prepare(
     email = f"{user['id']}+{bot}@users.noreply.github.com"
     git(root, "config", "user.name", bot)
     git(root, "config", "user.email", email)
-    # Workflow checkouts have no repository hooks; do not execute dependency hooks.
     allowed = set()
     for module in report["modules"]:
         directory = module_directory(root, module)
@@ -174,7 +165,7 @@ def prepare(
             raise ValueError(
                 f"Dependency files differ from audited inventory: {module['path']}"
             )
-        apply(directory, operations)
+        apply(directory, operations, package_environment)
         if not dependency_changes(module["dependencies"], snapshot(directory)):
             raise ValueError(
                 f"Actionable remediation produced no dependency changes in {module['path']}; manual review required"
@@ -267,18 +258,36 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--outcome", type=Path, required=True)
+    parser.add_argument(
+        "--repository", required=True, help="Repository owner/name to publish to."
+    )
+    parser.add_argument(
+        "--bot",
+        required=True,
+        help="Bot login used to verify ownership of existing updates.",
+    )
+    parser.add_argument(
+        "--package-manager-environment",
+        type=Path,
+        help="Optional JSON object containing the complete package manager subprocess environment.",
+    )
     args = parser.parse_args()
     result = {"outcome": "could-not-prepare", "url": "", "message": ""}
     try:
-        if (
-            os.environ.get("GITHUB_EVENT_NAME") != "schedule"
-            or os.environ.get("GITHUB_REF") != "refs/heads/main"
-        ):
-            raise ValueError(
-                "Publishing is restricted to scheduled default-branch runs"
-            )
         report = read_report(args.report)
-        # Work outside the workflow checkout so generated report artifacts stay untracked.
+        environment = None
+        if args.package_manager_environment:
+            environment = json.loads(
+                args.package_manager_environment.read_text(encoding="utf-8")
+            )
+            if not isinstance(environment, dict) or not all(
+                isinstance(key, str) and isinstance(value, str)
+                for key, value in environment.items()
+            ):
+                raise ValueError(
+                    "Package manager environment must be a JSON object of strings"
+                )
+        # Use a separate worktree so input and result files stay outside the updates.
         root = Path.cwd().resolve()
         with tempfile.TemporaryDirectory() as temporary:
             worktree = Path(temporary) / "update"
@@ -287,9 +296,10 @@ def main() -> int:
                 result = prepare(
                     worktree,
                     report,
-                    os.environ["GITHUB_REPOSITORY"],
-                    os.environ["DEPENDENCY_BOT_LOGIN"],
+                    args.repository,
+                    args.bot,
                     result,
+                    environment,
                 )
             finally:
                 git(root, "worktree", "remove", "--force", str(worktree))
@@ -309,13 +319,6 @@ def main() -> int:
         result["message"] = f"Could not prepare dependency update PR: {detail}"
         print(result["message"])
     write_json(args.outcome, result)
-    outputs(
-        {
-            "outcome": result["outcome"],
-            "url": result["url"],
-            "detail": json.dumps(result["message"][:4000]),
-        }
-    )
     return int(result["outcome"] == "could-not-prepare")
 
 

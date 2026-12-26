@@ -10,11 +10,9 @@ from pathlib import Path
 
 from audit_report import (
     SEVERITY_ORDER,
-    actionable,
     exit_code,
     finish,
     new_report,
-    outputs,
     read_report,
     write_json,
 )
@@ -42,9 +40,6 @@ def main() -> int:
     )
     if args.report:
         write_json(args.report, report)
-    outputs(
-        {"status": report["status"], "actionable": actionable(report), "commit": commit}
-    )
     return exit_code(report, args.reporting)
 
 

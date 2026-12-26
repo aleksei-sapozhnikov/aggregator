@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import subprocess
 from pathlib import Path
 
@@ -50,7 +49,9 @@ def plan_npm(module: dict, report: dict) -> list[dict]:
     return list(operations.values())
 
 
-def apply_npm(directory: Path, operations: list[dict]) -> None:
+def apply_npm(
+    directory: Path, operations: list[dict], environment: dict[str, str] | None = None
+) -> None:
     """Let npm resolve targeted versions without scripts or another audit."""
     manifest = json.loads((directory / "package.json").read_text(encoding="utf-8"))
     direct = {name for section in SECTIONS for name in manifest.get(section, {})}
@@ -67,9 +68,6 @@ def apply_npm(directory: Path, operations: list[dict]) -> None:
             command = ["install", f"{name}@{target}", "--save-exact"]
         else:
             command = ["update", name]
-        environment = {
-            k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")
-        }
         subprocess.run(
             [
                 npm_command(),

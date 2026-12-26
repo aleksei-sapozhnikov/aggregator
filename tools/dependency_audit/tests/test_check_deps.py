@@ -1,5 +1,7 @@
 """Run real child Python processes using synthetic audit reports only."""
 
+import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -79,6 +81,31 @@ class DependencyRunnerTests(unittest.TestCase):
                 patch.object(check_deps.subprocess, "check_output", return_value=SHA),
             ):
                 self.assertEqual(check_deps.main(), 0 if reporting else 1)
+
+    def test_cli_serializes_status_without_writing_ci_outputs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary) / "report.json"
+            ci_output = Path(temporary) / "outputs"
+            with (
+                patch.dict(os.environ, {"GITHUB_OUTPUT": str(ci_output)}, clear=True),
+                patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "check_deps",
+                        "--reporting",
+                        "--report",
+                        str(destination),
+                    ],
+                ),
+                patch.object(check_deps, "collect_reports", return_value=report()),
+                patch.object(check_deps.subprocess, "check_output", return_value=SHA),
+            ):
+                self.assertEqual(check_deps.main(), 0)
+            value = json.loads(destination.read_text(encoding="utf-8"))
+            self.assertEqual(value["status"], "findings")
+            self.assertTrue(value["actionable"])
+            self.assertFalse(ci_output.exists())
 
 
 if __name__ == "__main__":

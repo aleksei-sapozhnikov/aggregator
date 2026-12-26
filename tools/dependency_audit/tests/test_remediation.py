@@ -1,7 +1,6 @@
 """Targeted remediation and descriptions without package registry operations."""
 
 import copy
-import os
 import sys
 import tempfile
 import unittest
@@ -61,21 +60,22 @@ class PlanningTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             write_project(directory)
-            with (
-                patch.object(remediation.subprocess, "run") as run,
-                patch.dict(
-                    os.environ, {"GH_TOKEN": "secret", "GITHUB_TOKEN": "secret"}
-                ),
-            ):
+            environment = {
+                "PATH": "package-manager-path",
+                "PACKAGE_REGISTRY": "example",
+            }
+            with patch.object(remediation.subprocess, "run") as run:
                 remediation.apply_npm(
-                    directory, [{"package": "sample", "target": "1.0.1"}]
+                    directory,
+                    [{"package": "sample", "target": "1.0.1"}],
+                    environment,
                 )
             arguments = run.call_args.args[0]
             self.assertIn("sample@1.0.1", arguments)
             self.assertIn("--ignore-scripts", arguments)
             self.assertIn("--no-audit", arguments)
             self.assertNotIn("--force", arguments)
-            self.assertNotIn("GH_TOKEN", run.call_args.kwargs["env"])
+            self.assertEqual(run.call_args.kwargs["env"], environment)
 
     def test_boolean_fix_resolves_with_a_targeted_update(self):
         with tempfile.TemporaryDirectory() as temporary:

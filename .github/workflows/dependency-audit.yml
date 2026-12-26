@@ -17,9 +17,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
-      status: ${{ steps.audit.outputs.status }}
-      actionable: ${{ steps.audit.outputs.actionable }}
-      commit: ${{ steps.audit.outputs.commit }}
+      status: ${{ steps.report.outputs.status }}
+      actionable: ${{ steps.report.outputs.actionable }}
+      commit: ${{ steps.report.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
       - name: Set up Python
@@ -35,6 +35,12 @@ jobs:
         run: >-
           python tools/dependency_audit/src/check_deps.py --reporting --prepare-environment
           --report "$RUNNER_TEMP/audit/report.json"
+      - name: Export audit outputs
+        id: report
+        if: ${{ !cancelled() }}
+        run: |
+          jq -r '"status=\(.status)\nactionable=\(.actionable)\ncommit=\(.commit)"' \
+            "$RUNNER_TEMP/audit/report.json" >> "$GITHUB_OUTPUT"
       - name: Save audit report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
@@ -86,16 +92,34 @@ jobs:
           name: dependency-audit-report
           path: ${{ runner.temp }}/audit
       - name: Prepare and publish combined updates
-        id: prepare
+        id: publish
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           DEPENDENCY_BOT_LOGIN: ${{ steps.app-token.outputs.app-slug }}[bot]
-        run: >-
-          python tools/dependency_audit/src/prepare_pr.py
-          --report "$RUNNER_TEMP/audit/report.json"
-          --outcome "$RUNNER_TEMP/preparation/outcome.json"
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          git config --local credential.helper ''
+          git config --local --add credential.helper '!gh auth git-credential'
+          umask 077
+          env -u GH_TOKEN -u GITHUB_TOKEN jq -n env > "$RUNNER_TEMP/package-manager-environment.json"
+          python tools/dependency_audit/src/prepare_pr.py \
+            --report "$RUNNER_TEMP/audit/report.json" \
+            --outcome "$RUNNER_TEMP/preparation/outcome.json" \
+            --repository "$REPOSITORY" --bot "$DEPENDENCY_BOT_LOGIN" \
+            --package-manager-environment "$RUNNER_TEMP/package-manager-environment.json"
+      - name: Export preparation outputs
+        id: prepare
+        if: ${{ !cancelled() }}
+        run: |
+          if test -f "$RUNNER_TEMP/preparation/outcome.json"; then
+            jq -r '"outcome=\(.outcome)\nurl=\(.url)\ndetail=\(.message[:4000] | @json)"' \
+              "$RUNNER_TEMP/preparation/outcome.json" >> "$GITHUB_OUTPUT"
+          else
+            echo 'outcome=could-not-prepare' >> "$GITHUB_OUTPUT"
+            echo 'detail="Preparation did not produce a result file."' >> "$GITHUB_OUTPUT"
+          fi
       - name: Save preparation outcome
-        if: ${{ !cancelled() && steps.prepare.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.publish.outcome != 'skipped' }}
         uses: actions/upload-artifact@v7
         with:
           name: dependency-update-outcome
@@ -139,4 +163,23 @@ jobs:
           PREPARATION_OUTCOME: ${{ needs.prepare.outputs.outcome }}
           PREPARATION_DETAIL: ${{ needs.prepare.outputs.detail }}
           PR_URL: ${{ needs.prepare.outputs.url }}
-        run: python tools/dependency_audit/src/audit_result.py --report "$RUNNER_TEMP/audit/report.json"
+          RESULT_MODE: ${{ github.event_name == 'schedule' && 'maintenance' || 'check' }}
+        run: |
+          detail=$(printf '%s' "${PREPARATION_DETAIL:-null}" | jq -r '. // ""')
+          python tools/dependency_audit/src/audit_result.py \
+            --report "$RUNNER_TEMP/audit/report.json" --result "$RUNNER_TEMP/audit/result.json" \
+            --mode "$RESULT_MODE" --audit-status "$AUDIT_JOB" \
+            --preparation-status "$PREPARATION_JOB" --preparation-outcome "$PREPARATION_OUTCOME" \
+            --pr-url "$PR_URL" --preparation-detail "$detail"
+      - name: Publish result summary and warnings
+        if: ${{ !cancelled() }}
+        run: |
+          if test ! -f "$RUNNER_TEMP/audit/result.json"; then
+            echo '::warning::Dependency audit result file is missing.'
+            echo '## Dependency audit result' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Technical error: dependency audit result file is missing.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          jq -r '.summary' "$RUNNER_TEMP/audit/result.json" >> "$GITHUB_STEP_SUMMARY"
+          jq -r '.warnings[] | gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A") | "::warning::" + .' \
+            "$RUNNER_TEMP/audit/result.json"
