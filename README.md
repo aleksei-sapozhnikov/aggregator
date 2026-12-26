@@ -16,6 +16,17 @@ This is a pet project I work on in my free time.
 
 Open the live demo: https://aggregator.alivion.cc
 
+Try tracing a product failure to a specific signal:
+
+1. Select `Commerce Platform` in the catalog tree on the left. If it is healthy,
+   choose any product with status `DOWN` instead.
+2. In its details, find `Unhealthy signals` and expand it if needed to see the
+   affected dependencies and their failing signals.
+3. Click the arrow (`→`) to the right of an affected dependency's name to open
+   its details.
+4. Click `Timeline` below the signal sections to expand its history, then find
+   the failing signal's row to see when the failure started.
+
 The demo changes automatically: sample services periodically fail and recover,
 making their impact visible across products and dependencies.
 
