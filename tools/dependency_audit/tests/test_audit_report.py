@@ -138,13 +138,23 @@ class ReportTests(unittest.TestCase):
             {},
             {**report(), "commit": ""},
             {**report(), "status": "clean"},
-            {**report(), "modules": None},
         ]
         missing = report()
         del missing["modules"][0]["findings"][0]["remediation"]
         values.append(missing)
         for value in values:
             with self.subTest(value=value), self.assertRaises(ValueError):
+                audit_report.validate(value)
+
+    def test_invalid_report_field_types_are_rejected(self):
+        for key in ("modules", "errors"):
+            value = {**report(), key: None}
+            with self.subTest(key=key), self.assertRaises(TypeError):
+                audit_report.validate(value)
+        for key in ("dependencies", "findings", "updates", "ecosystem", "path"):
+            value = report()
+            value["modules"][0][key] = None
+            with self.subTest(key=key), self.assertRaises(TypeError):
                 audit_report.validate(value)
 
 

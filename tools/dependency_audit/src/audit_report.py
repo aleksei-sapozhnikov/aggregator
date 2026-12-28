@@ -55,7 +55,7 @@ def validate(report: dict) -> dict:
     if not isinstance(report.get("modules"), list) or not isinstance(
         report.get("errors"), list
     ):
-        raise ValueError("Incomplete audit report")
+        raise TypeError("Incomplete audit report")
     for module in report["modules"]:
         if not isinstance(module, dict) or not all(
             key in module
@@ -64,11 +64,11 @@ def validate(report: dict) -> dict:
             raise ValueError("Incomplete module report")
         for key in ("dependencies", "findings", "updates"):
             if not isinstance(module[key], list):
-                raise ValueError(f"Invalid module {key}")
+                raise TypeError(f"Invalid module {key}")
         if not isinstance(module["ecosystem"], str) or not isinstance(
             module["path"], str
         ):
-            raise ValueError("Invalid module identity")
+            raise TypeError("Invalid module identity")
         for dependency in module["dependencies"]:
             if (
                 not isinstance(dependency, dict)
