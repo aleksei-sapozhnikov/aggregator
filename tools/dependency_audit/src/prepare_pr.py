@@ -1,308 +1,202 @@
-"""Publish a single combined update branch from explicit audit and repository inputs."""
+"""Prepare targeted npm updates from a previous audit and write a PR body."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
-import tempfile
+import sys
 from pathlib import Path
-from urllib.parse import urlencode
 
-from audit_report import actionable, read_report, write_json
-from remediation import (
-    REMEDIATORS,
-    dependency_changes,
-    description,
-    module_directory,
-    plan,
-    replace_description,
+from check_npm import npm_command, repo_root
+
+PACKAGE = re.compile(
+    r"(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*", re.IGNORECASE
 )
-
-BRANCH = "dependencies/automated-update"
-TITLE = "Update dependencies with security findings"
-
-
-def command(arguments: list[str], root: Path) -> str:
-    return subprocess.check_output(
-        arguments, cwd=root, text=True, stderr=subprocess.PIPE
-    ).strip()
-
-
-def git(root: Path, *arguments: str) -> str:
-    return command(["git", *arguments], root)
+VERSION = re.compile(r"([0-9]+)\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?")
+SECTIONS = (
+    "dependencies",
+    "devDependencies",
+    "optionalDependencies",
+    "peerDependencies",
+)
+NPM_FLAGS = ("--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund")
+DEPENDENCY_FILES = ("package.json", "package-lock.json")
 
 
-def api(
-    root: Path,
-    repository: str,
-    endpoint: str,
-    method: str = "GET",
-    payload: dict | None = None,
-):
-    arguments = ["gh", "api", f"repos/{repository}/{endpoint}", "--method", method]
-    if payload is None:
-        return json.loads(command(arguments, root))
-    # JSON stdin keeps package/advisory text out of shell evaluation.
-    result = subprocess.run(
-        arguments + ["--input", "-"],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        check=True,
-        cwd=root,
-    )
-    return json.loads(result.stdout)
+def read_json(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
-def existing_pr(pulls: list[dict], repository: str) -> dict | None:
-    if not pulls:
-        return None
-    if len(pulls) != 1:
-        raise ValueError("Multiple open PRs use the automation branch")
-    pull = pulls[0]
-    if (
-        pull["base"]["ref"] != "main"
-        or pull["head"]["repo"]["full_name"] != repository
-        or pull["head"]["ref"] != BRANCH
-    ):
-        raise ValueError("Existing update PR has an unexpected base or head")
-    return pull
-
-
-def verify_owned_history(
-    root: Path, baseline: str, head: str, email: str, allowed: set[str]
-) -> None:
-    commits = git(root, "rev-list", f"{baseline}..{head}").splitlines()
-    for commit in commits:
-        authors = git(root, "show", "-s", "--format=%ae%n%ce", commit).splitlines()
-        if authors != [email, email]:
-            raise ValueError(
-                "Existing update branch has human contributions; update it manually"
-            )
-        files = git(
-            root,
-            "diff-tree",
-            "--root",
-            "--no-commit-id",
-            "--name-only",
-            "-r",
-            "--cc",
-            commit,
-        ).splitlines()
-        if not set(files) <= allowed:
-            raise ValueError(
-                "Existing update branch contains changes outside dependency files"
-            )
-
-
-def assert_fresh(root: Path, report: dict) -> None:
-    remote = git(root, "ls-remote", "origin", "refs/heads/main").split()
-    if not remote or remote[0] != report["commit"]:
-        raise ValueError("Stale audit report: main moved; wait for a fresh audit")
-
-
-def prepare(
-    root: Path,
-    report: dict,
-    repository: str,
-    bot: str,
-    progress: dict | None = None,
-    package_environment: dict[str, str] | None = None,
-) -> dict:
-    if report["status"] == "error" or not actionable(report):
-        raise ValueError(
-            "Preparation requires a successful audit with actionable blocking findings"
-        )
-    if git(root, "status", "--porcelain"):
-        raise ValueError("Preparation requires a clean checkout")
-    if git(root, "rev-parse", "HEAD") != report["commit"]:
-        raise ValueError("Checkout does not match the audited baseline")
-    assert_fresh(root, report)
-    owner = repository.split("/", 1)[0]
-    pulls = api(
-        root,
-        repository,
-        "pulls?"
-        + urlencode({"state": "open", "head": f"{owner}:{BRANCH}", "per_page": 100}),
-    )
-    pull = existing_pr(pulls, repository)
-    if pull and progress is not None:
-        progress["url"] = pull["html_url"]
-    remote = git(root, "ls-remote", "origin", f"refs/heads/{BRANCH}").split()
-    if bool(remote) != bool(pull):
-        raise ValueError(
-            "Automation branch and open PR do not match; inspect the existing branch manually"
-        )
-    user = json.loads(command(["gh", "api", f"users/{bot}"], root))
-    email = f"{user['id']}+{bot}@users.noreply.github.com"
-    git(root, "config", "user.name", bot)
-    git(root, "config", "user.email", email)
-    allowed = set()
-    for module in report["modules"]:
-        directory = module_directory(root, module)
-        if module["ecosystem"] in REMEDIATORS:
-            files = REMEDIATORS[module["ecosystem"]][3]
-            allowed.update(
-                (directory / file).relative_to(root).as_posix() for file in files
-            )
-    head = None
-    if pull:
-        git(root, "fetch", "origin", f"refs/heads/{BRANCH}")
-        head = git(root, "rev-parse", "FETCH_HEAD")
-        if head != remote[0] or head != pull["head"]["sha"]:
-            raise ValueError(
-                "Update branch moved while preparing; retry with a fresh run"
-            )
-        verify_owned_history(root, report["commit"], head, email, allowed)
-        # Validate ownership of generated text before making any remote changes.
-        replace_description(pull.get("body") or "", pull.get("body") or "")
-    combined = plan(report)
-    for module, operations in combined:
-        directory = module_directory(root, module)
-        _, apply, snapshot, _ = REMEDIATORS[module["ecosystem"]]
-        if snapshot(directory) != module["dependencies"]:
-            raise ValueError(
-                f"Dependency files differ from audited inventory: {module['path']}"
-            )
-        apply(directory, operations, package_environment)
-        if not dependency_changes(module["dependencies"], snapshot(directory)):
-            raise ValueError(
-                f"Actionable remediation produced no dependency changes in {module['path']}; manual review required"
-            )
-    changed_files = set(git(root, "diff", "--name-only").splitlines())
-    if not changed_files <= allowed:
-        raise ValueError("Package manager changed files outside the dependency scope")
-    if not changed_files:
-        raise ValueError(
-            "Actionable remediation produced no dependency changes; manual review required"
-        )
-    changes = []
-    for module in report["modules"]:
-        if module["ecosystem"] not in REMEDIATORS:
-            continue
-        snapshot = REMEDIATORS[module["ecosystem"]][2]
-        entries = dependency_changes(
-            module["dependencies"], snapshot(module_directory(root, module))
-        )
-        if entries:
-            changes.append((module, entries))
-    if not changes:
-        raise ValueError(
-            "No actual dependency versions changed; refusing an empty update PR"
-        )
-    body = description(report, changes)
-    if pull:
-        body = replace_description(pull.get("body") or "", body)
-    git(root, "add", "--", *sorted(changed_files))
-    git(root, "commit", "-m", "Update dependencies with security findings")
-    desired = git(root, "rev-parse", "HEAD")
-    outcome = "created"
-    if pull:
-        git(root, "switch", "--detach", head)
-        # Append a merge/update instead of rebasing or force-pushing an old PR.
-        git(root, "merge", "--no-edit", report["commit"])
-        git(
-            root,
-            "restore",
-            "--source",
-            desired,
-            "--staged",
-            "--worktree",
-            "--",
-            *sorted(allowed),
-        )
-        if git(root, "diff", "--cached", "--name-only"):
-            git(root, "commit", "-m", "Refresh dependency security updates")
-        outcome = "reused" if git(root, "rev-parse", "HEAD") == head else "updated"
-    assert_fresh(root, report)
-    if pull:
-        current = git(root, "ls-remote", "origin", f"refs/heads/{BRANCH}").split()
-        if not current or current[0] != head:
-            raise ValueError(
-                "Update branch changed before publication; refusing to overwrite it"
-            )
-    # An ordinary push rejects concurrent changes. Never force-push.
-    git(root, "push", "origin", f"HEAD:refs/heads/{BRANCH}")
-    # Recheck after the push as well: a main race must not be reported successful.
-    assert_fresh(root, report)
-    published = git(root, "ls-remote", "origin", f"refs/heads/{BRANCH}").split()
-    if not published or published[0] != git(root, "rev-parse", "HEAD"):
-        raise ValueError("Update branch changed after publication; inspect it manually")
-    if pull:
-        latest = api(root, repository, f"pulls/{pull['number']}")
-        if latest.get("body") != pull.get("body") or latest["state"] != "open":
-            raise ValueError(
-                "PR was edited or closed during preparation; inspect it manually"
-            )
-        existing_pr([latest], repository)
-        result = api(
-            root, repository, f"pulls/{pull['number']}", "PATCH", {"body": body}
-        )
-    else:
-        result = api(
-            root,
-            repository,
-            "pulls",
-            "POST",
-            {"title": TITLE, "head": BRANCH, "base": "main", "body": body},
-        )
+def lock_versions(project: Path) -> dict[str, str]:
+    lock = read_json(project / "package-lock.json")
     return {
-        "outcome": outcome,
-        "url": result["html_url"],
-        "message": "PR checks must confirm remediation.",
+        path: entry["version"]
+        for path, entry in lock["packages"].items()
+        if path.startswith("node_modules/") and "version" in entry
     }
+
+
+def plan_updates(project: Path, findings: dict) -> tuple[dict, dict]:
+    manifest = read_json(project / "package.json")
+    direct = {name for section in SECTIONS for name in manifest.get(section, {})}
+    updates = {}
+    manual = {}
+    for name, finding in findings.items():
+        fix = finding["fixAvailable"]
+        if fix is False:
+            manual[name] = "npm reported no automatic remediation"
+            continue
+        package, target = (name, None) if fix is True else (fix["name"], fix["version"])
+        if not PACKAGE.fullmatch(package) or (
+            target is not None and not VERSION.fullmatch(target)
+        ):
+            raise ValueError(f"Unsafe npm update target for {name}")
+        if target is not None and package not in direct:
+            manual[name] = (
+                f"npm proposed {package}@{target}, which is not a direct dependency"
+            )
+            continue
+        previous = updates.get(package)
+        if previous and target and previous != target:
+            raise ValueError(
+                f"Conflicting npm update targets for {package}: {previous}, {target}"
+            )
+        updates[package] = target or previous
+    return updates, manual
+
+
+def npm_update(project: Path, *arguments: str) -> None:
+    subprocess.run([npm_command(), *arguments, *NPM_FLAGS], cwd=project, check=True)
+
+
+def dependency_changes(before: dict, after: dict) -> list[tuple[str, str, str]]:
+    return sorted(
+        {
+            (
+                path.rsplit("node_modules/", 1)[-1],
+                before.get(path, "—"),
+                after.get(path, "—"),
+            )
+            for path in before.keys() | after.keys()
+            if before.get(path) != after.get(path)
+        }
+    )
+
+
+def escape(value: object) -> str:
+    return re.sub(r"([\\`*_[\]<>|@~])", r"\\\1", " ".join(str(value).split()))
+
+
+def describe(project: str, changes: list, findings: dict, manual: dict) -> list[str]:
+    lines = ["", f"### {escape(project)}", ""]
+    if changes:
+        lines.extend(
+            [
+                "| Dependency | Previous | Proposed | Review |",
+                "| --- | --- | --- | --- |",
+            ]
+        )
+        for name, old, new in changes:
+            old_version, new_version = VERSION.fullmatch(old), VERSION.fullmatch(new)
+            major = old_version and new_version and old_version[1] != new_version[1]
+            warning = "**Major version update**" if major else ""
+            lines.append(
+                f"| {escape(name)} | {escape(old)} | {escape(new)} | {warning} |"
+            )
+        lines.append("")
+
+    for name, finding in sorted(findings.items()):
+        note = f" — {escape(manual[name])}" if name in manual else ""
+        lines.append(f"- **{escape(name)}** ({escape(finding['severity'])}){note}")
+        entries = set()
+        for advisory in finding["via"]:
+            url = advisory.get("url", "")
+            identifier = re.search(r"(?:GHSA-[\w-]+|CVE-\d+-\d+)", str(url))
+            reference = (
+                identifier[0] if identifier else str(advisory.get("source", "Advisory"))
+            )
+            if isinstance(url, str) and re.fullmatch(r"https://[^\s<>()]+", url):
+                reference = f"[{escape(reference)}](<{url}>)"
+            title = escape(advisory.get("title", ""))
+            entries.add(f"  - {reference} {title}".rstrip())
+        lines.extend(sorted(entries))
+    return lines
+
+
+def prepare(root: Path, report: dict) -> tuple[set[str], str]:
+    lines = [
+        "Proposed dependency updates for blocking npm audit findings.",
+        "The dependency audit and PR checks must confirm remediation.",
+    ]
+    allowed = set()
+    attempted = False
+    for path, findings in sorted(report.items()):
+        project = (root / path).resolve()
+        if not project.is_relative_to(root):
+            raise ValueError(f"npm project is outside the checkout: {path}")
+        updates, manual = plan_updates(project, findings)
+        changes = []
+        if updates:
+            allowed.update(
+                (project / file).relative_to(root).as_posix()
+                for file in DEPENDENCY_FILES
+            )
+            before = lock_versions(project)
+            within_range = [name for name, target in updates.items() if target is None]
+            if within_range:
+                npm_update(project, "update", *sorted(within_range))
+            for name, target in sorted(updates.items()):
+                if target is not None and before.get(f"node_modules/{name}") != target:
+                    npm_update(project, "install", f"{name}@{target}", "--save-exact")
+            changes = dependency_changes(before, lock_versions(project))
+            attempted = True
+            changed_names = {name for name, _, _ in changes}
+            for name, finding in findings.items():
+                if name in manual:
+                    continue
+                fix = finding["fixAvailable"]
+                target_name = name if fix is True else fix["name"]
+                if target_name not in changed_names:
+                    manual[name] = (
+                        f"npm did not change a locked version of {target_name}"
+                    )
+        lines.extend(describe(path, changes, findings, manual))
+    body = "\n".join(lines) + "\n"
+    print(body)
+    changed = set(
+        subprocess.check_output(
+            ["git", "diff", "--name-only", "--no-renames", "-z", "HEAD"],
+            cwd=root,
+            text=True,
+            encoding="utf-8",
+        )
+        .rstrip("\0")
+        .split("\0")
+    ) - {""}
+    if changed - allowed:
+        raise ValueError(
+            f"Unexpected file changes: {', '.join(sorted(changed - allowed))}"
+        )
+    if attempted and not changed:
+        raise ValueError(
+            "npm produced no dependency file changes for the proposed updates"
+        )
+    return changed, body
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", type=Path, required=True)
-    parser.add_argument("--outcome", type=Path, required=True)
-    parser.add_argument(
-        "--repository", required=True, help="Repository owner/name to publish to."
-    )
-    parser.add_argument(
-        "--bot",
-        required=True,
-        help="Bot login used to verify ownership of existing updates.",
-    )
-    parser.add_argument(
-        "--package-manager-environment",
-        type=Path,
-        help="Optional JSON object containing the complete package manager subprocess environment.",
-    )
+    parser.add_argument("--body", type=Path, required=True)
     args = parser.parse_args()
-    result = {"outcome": "could-not-prepare", "url": "", "message": ""}
+    root = repo_root()
     try:
-        report = read_report(args.report)
-        environment = None
-        if args.package_manager_environment:
-            environment = json.loads(
-                args.package_manager_environment.read_text(encoding="utf-8")
-            )
-            if not isinstance(environment, dict) or not all(
-                isinstance(key, str) and isinstance(value, str)
-                for key, value in environment.items()
-            ):
-                raise ValueError(
-                    "Package manager environment must be a JSON object of strings"
-                )
-        # Use a separate worktree so input and result files stay outside the updates.
-        root = Path.cwd().resolve()
-        with tempfile.TemporaryDirectory() as temporary:
-            worktree = Path(temporary) / "update"
-            git(root, "worktree", "add", "--detach", str(worktree), report["commit"])
-            try:
-                result = prepare(
-                    worktree,
-                    report,
-                    args.repository,
-                    args.bot,
-                    result,
-                    environment,
-                )
-            finally:
-                git(root, "worktree", "remove", "--force", str(worktree))
+        changed, body = prepare(root, read_json(args.report))
+        if changed:
+            subprocess.run(["git", "add", "--", *sorted(changed)], cwd=root, check=True)
+            args.body.write_text(body, encoding="utf-8")
     except (
         OSError,
         ValueError,
@@ -310,16 +204,9 @@ def main() -> int:
         TypeError,
         subprocess.CalledProcessError,
     ) as error:
-        result["outcome"] = "could-not-prepare"
-        detail = (
-            error.stderr
-            if isinstance(error, subprocess.CalledProcessError)
-            else str(error)
-        )
-        result["message"] = f"Could not prepare dependency update PR: {detail}"
-        print(result["message"])
-    write_json(args.outcome, result)
-    return int(result["outcome"] == "could-not-prepare")
+        print(f"Dependency update preparation failed: {error}", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
