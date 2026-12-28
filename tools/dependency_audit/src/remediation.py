@@ -271,7 +271,9 @@ def replace_description(existing: str, proposed: str) -> str:
         raise ValueError("Existing PR has no unique automation description section")
     prefix, rest = existing.split(START)
     section, suffix = rest.split(END)
-    header, content = section.lstrip("\n").split("\n", 1)
+    # Browser edits may normalize all newlines while leaving generated text intact.
+    normalized = section.replace("\r\n", "\n")
+    header, content = normalized.lstrip("\n").split("\n", 1)
     digest = hashlib.sha256(content.encode()).hexdigest()
     if header != f"<!-- sha256:{digest} -->":
         raise ValueError(
