@@ -52,6 +52,7 @@ class PublicationTests(unittest.TestCase):
         self.pull = None
         self.posts = 0
         self.patches = 0
+        self.package_environments = []
         original = prepare_pr.command
 
         def command(arguments, root):
@@ -85,7 +86,8 @@ class PublicationTests(unittest.TestCase):
             self.pull["head"]["sha"] = self.remote_head()
             return copy.deepcopy(self.pull)
 
-        def apply(directory, operations):
+        def apply(directory, operations, _environment=None):
+            self.package_environments.append(_environment)
             for operation in operations:
                 write_project(directory, operation["target"] or "1.0.1")
 
@@ -168,6 +170,14 @@ class PublicationTests(unittest.TestCase):
             self.assertEqual(
                 check_npm.inventory(self.root / path)[0]["version"], "1.0.1"
             )
+
+    def test_caller_controls_package_manager_environment(self):
+        environment = {"PATH": "package-manager-path", "REGISTRY": "example"}
+        result = prepare_pr.prepare(
+            self.root, self.report(), REPOSITORY, BOT, package_environment=environment
+        )
+        self.assertEqual(result["outcome"], "created")
+        self.assertEqual(self.package_environments, [environment])
 
     def test_update_appends_history_and_preserves_manual_description(self):
         self.prepare()
@@ -256,21 +266,37 @@ class PublicationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             prepare_pr.existing_pr([self.pull, self.pull], REPOSITORY)
 
-    def test_cli_rejects_non_scheduled_events_and_exposes_failure(self):
-        for event in ("pull_request", "workflow_dispatch"):
-            outcome = Path(self.temporary.name) / "outcome.json"
-            with (
-                patch.dict(os.environ, {"GITHUB_EVENT_NAME": event}),
-                patch.object(
-                    sys,
-                    "argv",
-                    ["prepare_pr", "--report", "unused", "--outcome", str(outcome)],
-                ),
-            ):
-                self.assertEqual(prepare_pr.main(), 1)
-            self.assertEqual(
-                json.loads(outcome.read_text())["outcome"], "could-not-prepare"
-            )
+    def test_cli_uses_explicit_context_without_ci_environment(self):
+        source = Path(self.temporary.name) / "report.json"
+        outcome = Path(self.temporary.name) / "outcome.json"
+        audit_report.write_json(source, self.report())
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(
+                sys,
+                "argv",
+                [
+                    "prepare_pr",
+                    "--report",
+                    str(source),
+                    "--outcome",
+                    str(outcome),
+                    "--repository",
+                    REPOSITORY,
+                    "--bot",
+                    BOT,
+                ],
+            ),
+            patch.object(prepare_pr, "git"),
+            patch.object(
+                prepare_pr,
+                "prepare",
+                return_value={"outcome": "created", "url": URL, "message": "Prepared"},
+            ) as prepare,
+        ):
+            self.assertEqual(prepare_pr.main(), 0)
+        self.assertEqual(prepare.call_args.args[2:4], (REPOSITORY, BOT))
+        self.assertEqual(json.loads(outcome.read_text())["outcome"], "created")
 
     def test_cli_records_publication_failure_with_existing_pr_url(self):
         report_path = Path(self.temporary.name) / "report.json"
@@ -278,23 +304,38 @@ class PublicationTests(unittest.TestCase):
         output = Path(self.temporary.name) / "outputs"
         audit_report.write_json(report_path, self.report())
 
-        def failure(_root, _report, _repository, _bot, progress):
+        def failure(_root, _report, _repository, _bot, progress, environment):
+            self.assertEqual(environment, {"PATH": "package-manager-path"})
             progress["url"] = URL
             raise ValueError("Publishing failed\nRetry manually")
 
         environment = {
-            "GITHUB_EVENT_NAME": "schedule",
-            "GITHUB_REF": "refs/heads/main",
-            "GITHUB_REPOSITORY": REPOSITORY,
-            "DEPENDENCY_BOT_LOGIN": BOT,
+            "GITHUB_EVENT_NAME": "pull_request",
+            "GITHUB_REPOSITORY": "wrong/repository",
             "GITHUB_OUTPUT": str(output),
         }
+        package_environment = Path(self.temporary.name) / "environment.json"
+        package_environment.write_text(
+            '{"PATH": "package-manager-path"}', encoding="utf-8"
+        )
         with (
             patch.dict(os.environ, environment),
             patch.object(
                 sys,
                 "argv",
-                ["prepare_pr", "--report", str(report_path), "--outcome", str(outcome)],
+                [
+                    "prepare_pr",
+                    "--report",
+                    str(report_path),
+                    "--outcome",
+                    str(outcome),
+                    "--repository",
+                    REPOSITORY,
+                    "--bot",
+                    BOT,
+                    "--package-manager-environment",
+                    str(package_environment),
+                ],
             ),
             patch.object(prepare_pr, "git"),
             patch.object(prepare_pr, "prepare", side_effect=failure),
@@ -304,7 +345,39 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(result["outcome"], "could-not-prepare")
         self.assertEqual(result["url"], URL)
         self.assertIn("Publishing failed", result["message"])
-        self.assertIn("\\nRetry manually", output.read_text())
+        self.assertFalse(output.exists())
+
+    def test_cli_rejects_invalid_package_environment_before_git_operations(self):
+        source = Path(self.temporary.name) / "report.json"
+        outcome = Path(self.temporary.name) / "outcome.json"
+        environment = Path(self.temporary.name) / "environment.json"
+        audit_report.write_json(source, self.report())
+        environment.write_text('{"PATH": false}', encoding="utf-8")
+        with (
+            patch.object(
+                sys,
+                "argv",
+                [
+                    "prepare_pr",
+                    "--report",
+                    str(source),
+                    "--outcome",
+                    str(outcome),
+                    "--repository",
+                    REPOSITORY,
+                    "--bot",
+                    BOT,
+                    "--package-manager-environment",
+                    str(environment),
+                ],
+            ),
+            patch.object(prepare_pr, "git") as git,
+        ):
+            self.assertEqual(prepare_pr.main(), 1)
+        git.assert_not_called()
+        self.assertIn(
+            "JSON object of strings", json.loads(outcome.read_text())["message"]
+        )
 
 
 if __name__ == "__main__":

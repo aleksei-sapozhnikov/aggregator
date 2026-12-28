@@ -89,6 +89,13 @@ For GitHub App setup for dependency update PRs, see the
 That guide also documents the report schema, branch reuse restrictions, and
 registration of future ecosystem audit and remediation adapters.
 
+Python audit tools use explicit CLI parameters and JSON results independently
+of CI. The workflow passes repository/bot identity, operation statuses, and a
+`check` (PR/manual) or `maintenance` (scheduled) result policy. Only the workflow
+reads Actions context, configures authentication and package manager credentials,
+and publishes job outputs, annotations, and step summaries. See the
+[portable CLI interface](../tools/dependency_audit/README.md#portable-command-interface).
+
 ## Git hooks
 
 Git hooks are managed through `prek`; the QA implementation itself lives under

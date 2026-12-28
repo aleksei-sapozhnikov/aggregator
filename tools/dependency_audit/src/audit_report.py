@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 from pathlib import Path
 
@@ -16,6 +15,7 @@ def new_report(commit: str, level: str = "moderate") -> dict:
         "commit": commit,
         "audit_level": level,
         "status": "clean",
+        "actionable": False,
         "modules": [],
         "errors": [],
     }
@@ -34,6 +34,7 @@ def actionable(report: dict) -> bool:
 
 
 def finish(report: dict) -> dict:
+    report["actionable"] = actionable(report)
     report["status"] = (
         "error"
         if report["errors"]
@@ -121,8 +122,11 @@ def validate(report: dict) -> dict:
                 for key in ("package", "current", "wanted", "latest")
             ):
                 raise ValueError("Incomplete update suggestion")
-    expected = finish({**report})["status"]
-    if report.get("status") != expected:
+    expected = finish({**report})
+    if (
+        report.get("status") != expected["status"]
+        or report.get("actionable") is not expected["actionable"]
+    ):
         raise ValueError("Inconsistent audit status")
     return report
 
@@ -134,15 +138,6 @@ def read_report(path: Path) -> dict:
 def write_json(path: Path, value: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
-
-
-def outputs(values: dict) -> None:
-    if os.environ.get("GITHUB_OUTPUT"):
-        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
-            stream.writelines(
-                f"{key}={str(value).lower() if isinstance(value, bool) else value}\n"
-                for key, value in values.items()
-            )
 
 
 def exit_code(report: dict, reporting: bool) -> int:

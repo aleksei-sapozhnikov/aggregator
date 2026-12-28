@@ -62,6 +62,7 @@ The version 1 report has these fields:
 | `commit`         | Full audited Git commit SHA.                                                                            |
 | `audit_level`    | Blocking severity threshold.                                                                            |
 | `status`         | `clean` (no blocking findings), `findings` (blocking findings), or `error` (technical execution error). |
+| `actionable`     | Whether a blocking finding has remediation information. This does not override an `error` status. |
 | `modules`        | Ecosystem/module results; partial results survive errors.                                               |
 | `errors`         | Technical errors with ecosystem, module, and operation context.                                         |
 
@@ -112,6 +113,51 @@ require manual intervention rather than a guessed version or empty PR.
 versions from `npm outdated`. Neither these suggestions nor lower-severity
 findings alone trigger automatic updates.
 
+## Portable command interface
+
+The Python tools do not read GitHub Actions environment variables, write job
+outputs or step summaries, or emit workflow command annotations. They accept
+explicit CLI inputs, write ordinary JSON files, and use exit codes. The workflow
+owns event/branch restrictions, authentication setup, translating JSON fields
+into job outputs, and publishing Markdown summaries and warning annotations.
+
+The PR publisher requires explicit repository and bot inputs, with Git and `gh`
+authentication configured by its caller:
+
+```sh
+python tools/dependency_audit/src/prepare_pr.py --report audit.json --outcome preparation.json --repository owner/repository --bot 'dependency-app[bot]'
+```
+
+Only the workflow decides when to invoke this publishing command. The script
+does not infer permission to publish from an event or branch environment
+variable. Its audited-baseline, stale-report, branch-ownership, and safe-reuse
+checks apply independently of its execution environment.
+
+`--package-manager-environment PATH` optionally supplies a JSON object mapping
+environment variable names to string values for package manager subprocesses.
+Without it, subprocesses inherit the caller's environment. The workflow creates
+this file with app authentication tokens removed; the Python code has no
+platform-specific credential-variable list. This file is not a workflow artifact.
+
+The result evaluator takes a policy mode and explicit operation statuses:
+
+```sh
+python tools/dependency_audit/src/audit_result.py --report audit.json --result result.json --mode check --audit-status success
+python tools/dependency_audit/src/audit_result.py --report audit.json --result result.json --mode maintenance --audit-status success --preparation-status success --preparation-outcome reused --pr-url https://github.com/owner/repository/pull/123
+```
+
+`check` requires no blocking findings. `maintenance` also permits actionable
+findings when updates have been prepared and unfixable findings with warnings.
+The workflow maps PR/manual events to `check` and scheduled events to
+`maintenance`. Operation statuses are `success`, `failure`, `skipped`, or
+`cancelled`. Optional `--preparation-detail` adds a diagnostic message.
+
+The result JSON contains `success` (boolean), `message`, `warnings` (plain text
+strings), and `summary` (Markdown). Warning strings retain their original
+characters and newlines; the workflow escapes them when creating annotations.
+The evaluator prints its pass/fail status and exits nonzero when the policy fails,
+including when its input report is missing or invalid.
+
 ## Workflow and final result
 
 The workflow retains PRs targeting `main`, manual dispatch, and Sunday 05:00 UTC
@@ -119,7 +165,7 @@ The workflow retains PRs targeting `main`, manual dispatch, and Sunday 05:00 UTC
 
 1. **Audit dependencies** executes every registered audit once in reporting mode,
    publishes the full `dependency-audit-report` artifact (avoiding job-output size
-   limits), and exposes `status`, `commit`, and `actionable` job outputs. It
+   limits), and extracts `status`, `commit`, and `actionable` job outputs from JSON. It
    succeeds with findings and fails on technical errors.
 2. **Prepare dependency update PR** consumes the saved report only on scheduled
    default-branch runs where the default branch is `main`, the audit succeeded,
@@ -129,7 +175,8 @@ The workflow retains PRs targeting `main`, manual dispatch, and Sunday 05:00 UTC
    Failures before the script starts are reported through the failed job result.
 3. **Dependency audit result** evaluates the preceding job results even when
    either failed or preparation was skipped, unless the workflow was cancelled.
-   It writes warning annotations and a Markdown summary with actual findings,
+   It selects the evaluator's policy mode and passes statuses through CLI arguments,
+   then writes warning annotations and a Markdown summary from the result JSON with actual findings,
    unavailable fixes, preparation details, and the update PR URL when available.
    Technical failures are never hidden with `continue-on-error`.
 
@@ -223,6 +270,8 @@ To support automated remediation, register the ecosystem in `REMEDIATORS` in
 `src/remediation.py` with a planner, applier, actual dependency snapshot reader,
 and permitted manifest/lockfile names. Snapshots follow the shared inventory
 contract including package, version, location, and direct/transitive type.
+Appliers accept the caller-supplied package manager environment as their third
+argument, without applying CI-specific defaults or filtering.
 Add toolchains to preparation and tests for target selection and actual changes.
 Keep all ecosystems in the same combined PR. An actionable finding with no
 registered remediator fails explicitly; do not silently omit it. Audit-only

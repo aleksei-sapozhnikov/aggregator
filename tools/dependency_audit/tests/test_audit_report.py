@@ -138,6 +138,7 @@ class ReportTests(unittest.TestCase):
             {},
             {**report(), "commit": ""},
             {**report(), "status": "clean"},
+            {**report(), "actionable": False},
         ]
         missing = report()
         del missing["modules"][0]["findings"][0]["remediation"]
