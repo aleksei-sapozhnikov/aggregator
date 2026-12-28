@@ -62,7 +62,7 @@ The version 1 report has these fields:
 | `commit`         | Full audited Git commit SHA.                                                                            |
 | `audit_level`    | Blocking severity threshold.                                                                            |
 | `status`         | `clean` (no blocking findings), `findings` (blocking findings), or `error` (technical execution error). |
-| `actionable`     | Whether a blocking finding has remediation information. This does not override an `error` status. |
+| `actionable`     | Whether a blocking finding has remediation information. This does not override an `error` status.       |
 | `modules`        | Ecosystem/module results; partial results survive errors.                                               |
 | `errors`         | Technical errors with ecosystem, module, and operation context.                                         |
 
