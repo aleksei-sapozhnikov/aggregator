@@ -216,9 +216,9 @@ class NpmTests(unittest.TestCase):
                         [], code, stdout, "stderr"
                     ),
                 ),
+                self.assertRaises(ValueError),
             ):
-                with self.assertRaises(ValueError):
-                    check_npm.run_json(["npm", "audit"], Path("."))
+                check_npm.run_json(["npm", "audit"], Path("."))
 
     def test_outdated_is_informational_but_incomplete_is_error(self):
         value = {"sample": {"current": "1.0.0", "wanted": "1.0.1", "latest": "2.0.0"}}

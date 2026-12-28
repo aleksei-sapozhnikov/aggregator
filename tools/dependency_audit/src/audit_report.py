@@ -139,10 +139,10 @@ def write_json(path: Path, value: dict) -> None:
 def outputs(values: dict) -> None:
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
-            for key, value in values.items():
-                stream.write(
-                    f"{key}={str(value).lower() if isinstance(value, bool) else value}\n"
-                )
+            stream.writelines(
+                f"{key}={str(value).lower() if isinstance(value, bool) else value}\n"
+                for key, value in values.items()
+            )
 
 
 def exit_code(report: dict, reporting: bool) -> int:

@@ -223,13 +223,15 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(self.posts, 0)
 
     def test_main_race_before_publication_fails(self):
-        with patch.object(
-            prepare_pr,
-            "assert_fresh",
-            side_effect=[None, ValueError("Stale audit report")],
+        with (
+            patch.object(
+                prepare_pr,
+                "assert_fresh",
+                side_effect=[None, ValueError("Stale audit report")],
+            ),
+            self.assertRaisesRegex(ValueError, "Stale audit"),
         ):
-            with self.assertRaisesRegex(ValueError, "Stale audit"):
-                self.prepare()
+            self.prepare()
         self.assertEqual(self.posts, 0)
         self.assertEqual(
             self.git("ls-remote", "origin", f"refs/heads/{prepare_pr.BRANCH}"), ""
