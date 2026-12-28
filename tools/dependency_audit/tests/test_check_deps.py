@@ -1,10 +1,5 @@
-"""Test orchestration without running dependency audits or accessing registries."""
+"""Run real child Python processes using synthetic audit reports only."""
 
-from __future__ import annotations
-
-import contextlib
-import importlib.util
-import io
 import subprocess
 import sys
 import tempfile
@@ -12,76 +7,78 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-RUNNER = Path(__file__).resolve().parents[1] / "src" / "check_deps.py"
-SPEC = importlib.util.spec_from_file_location("check_deps", RUNNER)
-assert SPEC is not None and SPEC.loader is not None
-check_deps = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(check_deps)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-
-def run_scripts(exit_codes: tuple[int, ...]) -> subprocess.CompletedProcess[str]:
-    """Execute the runner against temporary scripts instead of real audits."""
-    with tempfile.TemporaryDirectory() as temporary:
-        checks = []
-        for index, exit_code in enumerate(exit_codes):
-            script = Path(temporary) / f"check_{index}.py"
-            script.write_text(
-                f"import sys\nprint('output {index}')\n"
-                f"print('error {index}', file=sys.stderr)\n"
-                f"raise SystemExit({exit_code})\n",
-                encoding="utf-8",
-            )
-            checks.append((f"check-{index}", str(script)))
-        code = (
-            "import runpy\nfrom pathlib import Path\n"
-            f"runner = runpy.run_path({str(RUNNER)!r})\n"
-            f"checks = tuple((name, Path(path)) for name, path in {checks!r})\n"
-            "raise SystemExit(runner['run_checks'](checks))\n"
-        )
-        return subprocess.run(
-            [sys.executable, "-c", code],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=30,
-        )
+import audit_report
+import check_deps
+from test_audit_report import SHA, report
 
 
 class DependencyRunnerTests(unittest.TestCase):
-    """Verify continuation, output preservation, and the final exit status."""
-
-    def test_failure_preserves_output_and_runs_later_checks(self) -> None:
-        result = run_scripts((2, 0, 1))
-        self.assertEqual(result.returncode, 1)
+    def test_child_output_and_continuation_on_technical_failure(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            checks = []
+            for index, status in enumerate(("error", "clean", "findings")):
+                value = report(None if status == "clean" else "high")
+                if status == "error":
+                    value["errors"] = ["synthetic error"]
+                    audit_report.finish(value)
+                fixture = directory / f"{index}.json"
+                audit_report.write_json(fixture, value)
+                script = directory / f"check{index}.py"
+                script.write_text(
+                    "import shutil, sys\nfrom pathlib import Path\n"
+                    f"print('output {index}')\nprint('error {index}', file=sys.stderr)\n"
+                    f"shutil.copyfile({str(fixture)!r}, sys.argv[sys.argv.index('--report') + 1])\n"
+                    f"raise SystemExit({2 if status == 'error' else 0})\n",
+                    encoding="utf-8",
+                )
+                checks.append(("npm", str(script)))
+            code = (
+                "import sys\nfrom pathlib import Path\n"
+                f"sys.path.insert(0, {str(Path(check_deps.__file__).parent)!r})\n"
+                "from check_deps import collect_reports\nfrom audit_report import exit_code\n"
+                f"checks = tuple((name, Path(path)) for name, path in {checks!r})\n"
+                f"raise SystemExit(exit_code(collect_reports(checks, {SHA!r}, 'moderate'), True))\n"
+            )
+            result = subprocess.run(
+                [sys.executable, "-c", code],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+        self.assertEqual(result.returncode, 2)
         for index in range(3):
             self.assertIn(f"output {index}", result.stdout)
             self.assertIn(f"error {index}", result.stderr)
-        summary = result.stdout.split("=== Dependency audit summary ===")[1]
-        self.assertIn("check-0: FAILED (exit 2)", summary)
-        self.assertIn("check-1: PASSED", summary)
-        self.assertIn("check-2: FAILED (exit 1)", summary)
+        self.assertIn("npm: clean", result.stdout)
+        self.assertIn("npm: findings", result.stdout)
 
-    def test_all_checks_pass(self) -> None:
-        result = run_scripts((0, 0))
-        self.assertEqual(result.returncode, 0)
-        self.assertIn("check-0: PASSED", result.stdout)
-        self.assertIn("check-1: PASSED", result.stdout)
-
-    def test_start_error_does_not_stop_later_checks(self) -> None:
-        output = io.StringIO()
-        with patch.object(check_deps.subprocess, "run") as run:
-            run.side_effect = [
-                OSError("cannot start"),
-                subprocess.CompletedProcess([], 0),
-            ]
-            with contextlib.redirect_stdout(output):
-                result = check_deps.run_checks(
-                    (("broken", Path("broken.py")), ("next", Path("next.py")))
-                )
-        self.assertEqual(result, 1)
+    def test_start_error_does_not_stop_next_check(self):
+        with patch.object(
+            check_deps.subprocess,
+            "run",
+            side_effect=[OSError("cannot start"), subprocess.CompletedProcess([], 0)],
+        ) as run:
+            # A missing report from the second child is also a technical error.
+            value = check_deps.collect_reports(
+                (("npm", Path("broken")), ("npm", Path("next"))), SHA, "moderate"
+            )
         self.assertEqual(run.call_count, 2)
-        self.assertIn("broken: ERROR", output.getvalue())
-        self.assertIn("next: PASSED", output.getvalue())
+        self.assertEqual(value["status"], "error")
+        self.assertIn("cannot start", value["errors"][0])
+
+    def test_cli_preserves_local_failure_and_explicit_reporting_mode(self):
+        for reporting in (False, True):
+            arguments = ["check_deps", *(["--reporting"] if reporting else [])]
+            with (
+                patch.object(sys, "argv", arguments),
+                patch.object(check_deps, "collect_reports", return_value=report()),
+                patch.object(check_deps.subprocess, "check_output", return_value=SHA),
+            ):
+                self.assertEqual(check_deps.main(), 0 if reporting else 1)
 
 
 if __name__ == "__main__":
