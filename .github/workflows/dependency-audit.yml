@@ -12,9 +12,14 @@ permissions:
   contents: read
 
 jobs:
-  dependencies:
+  audit:
+    name: Audit dependencies
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      status: ${{ steps.audit.outputs.status }}
+      actionable: ${{ steps.audit.outputs.actionable }}
+      commit: ${{ steps.audit.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
       - name: Set up Python
@@ -26,4 +31,112 @@ jobs:
         with:
           node-version: "22"
       - name: Audit dependencies
-        run: make deps-audit
+        id: audit
+        run: >-
+          python tools/dependency_audit/src/check_deps.py --reporting --prepare-environment
+          --report "$RUNNER_TEMP/audit/report.json"
+      - name: Save audit report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: dependency-audit-report
+          path: ${{ runner.temp }}/audit/report.json
+          if-no-files-found: error
+
+  prepare:
+    name: Prepare dependency update PR
+    needs: audit
+    if: >-
+      ${{ github.event_name == 'schedule' &&
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+          github.event.repository.default_branch == 'main' &&
+          needs.audit.result == 'success' && needs.audit.outputs.actionable == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: dependency-automated-update
+      cancel-in-progress: false
+    outputs:
+      outcome: ${{ steps.prepare.outputs.outcome }}
+      url: ${{ steps.prepare.outputs.url }}
+      detail: ${{ steps.prepare.outputs.detail }}
+    steps:
+      - name: Create dependency app token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.DEPENDENCY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.DEPENDENCY_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.audit.outputs.commit }}
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@v8
+        with:
+          name: dependency-audit-report
+          path: ${{ runner.temp }}/audit
+      - name: Prepare and publish combined updates
+        id: prepare
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          DEPENDENCY_BOT_LOGIN: ${{ steps.app-token.outputs.app-slug }}[bot]
+        run: >-
+          python tools/dependency_audit/src/prepare_pr.py
+          --report "$RUNNER_TEMP/audit/report.json"
+          --outcome "$RUNNER_TEMP/preparation/outcome.json"
+      - name: Save preparation outcome
+        if: ${{ !cancelled() && steps.prepare.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: dependency-update-outcome
+          path: ${{ runner.temp }}/preparation/outcome.json
+          if-no-files-found: error
+      - name: Summarize preparation
+        if: ${{ !cancelled() }}
+        env:
+          PREPARATION_OUTCOME: ${{ steps.prepare.outputs.outcome }}
+          PR_URL: ${{ steps.prepare.outputs.url }}
+        run: |
+          echo "## Dependency update preparation" >> "$GITHUB_STEP_SUMMARY"
+          echo "Outcome: ${PREPARATION_OUTCOME:-could-not-prepare}" >> "$GITHUB_STEP_SUMMARY"
+          echo "$PR_URL" >> "$GITHUB_STEP_SUMMARY"
+          if test -f "$RUNNER_TEMP/preparation/outcome.json"; then
+            cat "$RUNNER_TEMP/preparation/outcome.json" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  result:
+    name: Dependency audit result
+    needs: [audit, prepare]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v8
+        with:
+          name: dependency-audit-report
+          path: ${{ runner.temp }}/audit
+      - name: Evaluate audit and preparation results
+        if: ${{ !cancelled() }}
+        env:
+          AUDIT_JOB: ${{ needs.audit.result }}
+          PREPARATION_JOB: ${{ needs.prepare.result }}
+          PREPARATION_OUTCOME: ${{ needs.prepare.outputs.outcome }}
+          PREPARATION_DETAIL: ${{ needs.prepare.outputs.detail }}
+          PR_URL: ${{ needs.prepare.outputs.url }}
+        run: python tools/dependency_audit/src/audit_result.py --report "$RUNNER_TEMP/audit/report.json"
