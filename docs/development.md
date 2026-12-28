@@ -49,15 +49,11 @@ Currently only npm is registered; Java, Python, and Go audits are not yet
 implemented. The npm check fails on audit findings at `moderate` severity or
 above. Outdated packages are printed as update suggestions only.
 
-The [Dependency audit workflow](../.github/workflows/dependency-audit.yml) checks
-npm dependencies using `make deps-audit` as a separate check on pull requests to
-`main` (opened, reopened, updated, or marked ready for review). It also runs every
-Sunday at 05:00 UTC (`0 5 * * 0`) and can be started manually from the GitHub Actions
-tab using **Run workflow**. The first manual run can be made after the workflow
-is merged into `main`.
-
-For GitHub App setup for dependency update PRs, see the
-[dependency audit guide](../tools/dependency_audit/README.md#github-app-for-update-prs).
+The [Dependency audit workflow](../.github/workflows/dependency-audit.yml) runs
+these checks on pull requests to `main` and on manual dispatch. The Sunday run
+at 05:00 UTC can open one PR with targeted npm security updates. See the
+[dependency audit guide](../tools/dependency_audit/README.md) for expected
+behavior and GitHub App configuration.
 
 ## Git hooks
 

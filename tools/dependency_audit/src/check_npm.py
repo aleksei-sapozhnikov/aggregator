@@ -18,6 +18,7 @@ SEVERITY_ORDER = {
 }
 EXCLUDED_DIRS = {
     ".git",
+    ".local",
     ".temp",
     "build",
     "dist",
@@ -58,16 +59,15 @@ def run_json(cmd: list[str], cwd: Path) -> tuple[int, dict[str, Any]]:
         capture_output=True,
         text=True,
     )
-    raw = result.stdout.strip()
-    if not raw:
-        return result.returncode, {}
     try:
-        data = json.loads(raw)
-    except json.JSONDecodeError:
-        print(result.stdout.strip())
-        print(result.stderr.strip(), file=sys.stderr)
-        return result.returncode or 1, {}
-    return result.returncode, data if isinstance(data, dict) else {}
+        data = json.loads(result.stdout)
+    except ValueError as error:
+        raise ValueError(
+            f"invalid JSON (exit {result.returncode}): {result.stderr.strip()}"
+        ) from error
+    if result.returncode not in (0, 1) or not isinstance(data, dict) or "error" in data:
+        raise ValueError(f"unexpected response (exit {result.returncode}): {data}")
+    return result.returncode, data
 
 
 def vulnerability_level(vulnerability: dict[str, Any]) -> int:
@@ -89,34 +89,72 @@ def fix_hint(fix_available: object) -> str:
     return "manual review"
 
 
-def emit_audit(project_dir: Path, data: dict[str, Any], audit_level: str) -> bool:
-    """Print npm audit findings and return whether the project passed."""
-    root = repo_root()
-    rel = project_dir.relative_to(root)
+def blocking_findings(
+    data: dict[str, Any], code: int, audit_level: str
+) -> dict[str, dict[str, Any]]:
+    """Select blocking findings and retain their linked advisories."""
     vulnerabilities = data.get("vulnerabilities")
-    if not isinstance(vulnerabilities, dict) or not vulnerabilities:
-        print(f"{rel}: audit OK")
-        return True
+    if (
+        data.get("auditReportVersion") != 2
+        or not isinstance(vulnerabilities, dict)
+        or data.get("metadata", {}).get("vulnerabilities", {}).get("total")
+        != len(vulnerabilities)
+        or (code == 1 and not vulnerabilities)
+    ):
+        raise ValueError("incomplete npm audit response")
 
-    threshold = SEVERITY_ORDER[audit_level]
-    failed = False
+    blocking = {}
+    for name, raw in vulnerabilities.items():
+        if (
+            raw["severity"] not in SEVERITY_ORDER
+            or not isinstance(raw["fixAvailable"], (bool, dict))
+            or not isinstance(raw["via"], list)
+        ):
+            raise ValueError(f"incomplete npm finding: {name}")
+        if vulnerability_level(raw) >= SEVERITY_ORDER[audit_level]:
+            blocking[name] = {
+                "severity": raw["severity"],
+                "fixAvailable": raw["fixAvailable"],
+                "via": advisories(name, vulnerabilities),
+            }
+    return blocking
+
+
+def advisories(name: str, vulnerabilities: dict[str, Any]) -> list[dict]:
+    pending = [name]
+    seen = set()
+    result = []
+    while pending:
+        dependency = pending.pop()
+        if dependency in seen:
+            continue
+        seen.add(dependency)
+        for via in vulnerabilities[dependency]["via"]:
+            if isinstance(via, str):
+                pending.append(via)
+            elif isinstance(via, dict):
+                result.append(via)
+            else:
+                raise TypeError(f"invalid npm advisory: {dependency}")
+    return result
+
+
+def emit_audit(rel: Path, vulnerabilities: dict[str, Any]) -> None:
+    """Print npm audit findings."""
+    if not vulnerabilities:
+        print(f"{rel}: audit OK")
+        return
+
     print(f"{rel}: audit found {len(vulnerabilities)} vulnerable package(s)")
     for name, raw in sorted(vulnerabilities.items()):
-        if not isinstance(raw, dict):
-            continue
         severity = str(raw.get("severity", "info")).lower()
         direct = "direct" if raw.get("isDirect") else "transitive"
         hint = fix_hint(raw.get("fixAvailable"))
         print(f"  {severity}: {name} ({direct}); fix: {hint}")
-        if vulnerability_level(raw) >= threshold:
-            failed = True
-    return not failed
 
 
-def emit_outdated(project_dir: Path, data: dict[str, Any]) -> None:
+def emit_outdated(rel: Path, data: dict[str, Any]) -> None:
     """Print direct dependency update suggestions from npm outdated output."""
-    root = repo_root()
-    rel = project_dir.relative_to(root)
     if not data:
         print(f"{rel}: dependencies current")
         return
@@ -134,6 +172,52 @@ def emit_outdated(project_dir: Path, data: dict[str, Any]) -> None:
         )
 
 
+def audit(
+    root: Path, level: str, prepare_environment: bool = False
+) -> tuple[int, dict]:
+    projects = npm_projects(root)
+    if not projects:
+        print("No npm projects with package-lock.json found.")
+
+    npm = npm_command()
+    blocking = {}
+    errors = False
+    for project_dir in projects:
+        rel = project_dir.relative_to(root)
+        if prepare_environment:
+            try:
+                subprocess.run(
+                    [npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+                    cwd=project_dir,
+                    check=True,
+                )
+            except (OSError, subprocess.CalledProcessError) as error:
+                print(f"{rel}: npm ci failed: {error}", file=sys.stderr)
+                errors = True
+        try:
+            code, data = run_json(
+                [npm, "audit", "--json", "--package-lock-only"], cwd=project_dir
+            )
+            findings = blocking_findings(data, code, level)
+            emit_audit(rel, data["vulnerabilities"])
+            if findings:
+                blocking[rel.as_posix()] = findings
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            print(f"{rel}: npm audit failed: {error}", file=sys.stderr)
+            errors = True
+        try:
+            code, data = run_json([npm, "outdated", "--json"], cwd=project_dir)
+            if (code == 1 and not data) or any(
+                not isinstance(row, dict) for row in data.values()
+            ):
+                raise ValueError("incomplete npm outdated response")
+            emit_outdated(rel, data)
+        except (OSError, ValueError) as error:
+            print(f"{rel}: npm outdated failed: {error}", file=sys.stderr)
+            errors = True
+    return (2 if errors else int(bool(blocking))), blocking
+
+
 def main() -> int:
     """Run npm dependency audit across repository npm projects."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -143,35 +227,19 @@ def main() -> int:
         default="moderate",
         help="Minimum audit severity that fails the command.",
     )
+    parser.add_argument(
+        "--prepare-environment",
+        action="store_true",
+        help="Install the locked tree for npm outdated.",
+    )
+    parser.add_argument(
+        "--report", type=Path, help="Write blocking findings for update preparation."
+    )
     args = parser.parse_args()
-
-    root = repo_root()
-    projects = npm_projects(root)
-    if not projects:
-        print("No npm projects with package-lock.json found.")
-        return 0
-
-    npm = npm_command()
-    failed = False
-    for project_dir in projects:
-        audit_rc, audit_data = run_json([npm, "audit", "--json"], cwd=project_dir)
-        if audit_rc not in (0, 1):
-            print(f"{project_dir.relative_to(root)}: npm audit failed")
-            failed = True
-            continue
-        if not emit_audit(project_dir, audit_data, args.audit_level):
-            failed = True
-
-        outdated_rc, outdated_data = run_json(
-            [npm, "outdated", "--json"], cwd=project_dir
-        )
-        if outdated_rc not in (0, 1):
-            print(f"{project_dir.relative_to(root)}: npm outdated failed")
-            failed = True
-            continue
-        emit_outdated(project_dir, outdated_data)
-
-    return 1 if failed else 0
+    code, blocking = audit(repo_root(), args.audit_level, args.prepare_environment)
+    if args.report and code != 2:
+        args.report.write_text(json.dumps(blocking), encoding="utf-8")
+    return code
 
 
 if __name__ == "__main__":
